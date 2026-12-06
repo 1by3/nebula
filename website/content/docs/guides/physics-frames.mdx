@@ -352,6 +352,7 @@ NebulaChunkedWorld.ActivateHostedGrid(worker.ControlPlane, planet.Carried, "plan
 - Its chunks belong to the scope the planet is in. Entities in them are in that scope, and the scope's lifecycle checkpoints and retires them with the rest of the scope.
 - A chunk's container ID depends only on the grid key and the chunk coordinate, so persisted entities come back in the same chunk after a restart. Activate the grid again with the planet's new container after the planet is restored; a chunk can only exist once the planet's container does.
 - `LeadSeconds` leases a band of chunks along each player's path, so a ship at 300 m/s finds its next chunks leased before it reaches them without a much wider ring all round.
+- A move faster than `MaxLeadSpeed` (2,000 m/s unless the definition sets it) between two policy ticks reads as a jump, such as a teleport, and leads nothing. Raise it for a grid that vehicles cross faster than that.
 - A planar grid keeps the planet frame's floating origin level: workers shift it across, never up or down.
 - `grid.Frame.OriginOffset` converts between the planet's coordinates and simulation space. A client draws the planet where it is, so convert a planet point for rendering with `planet.Carried.Frame.ToParent`.
 

@@ -133,6 +133,16 @@ namespace Nebula.Tests
         }
 
         [Test]
+        public void MaxLeadSpeedRoundTripsAndIsLeftOutWhenUnset()
+        {
+            var plain = new ChunkGridDefinition { CellSize = new Vector3(64f, 512f, 64f), Planar = true, LeadSeconds = 2f };
+            StringAssert.DoesNotContain("maxLeadSpeed", plain.ToJson());
+            var fast = new ChunkGridDefinition { CellSize = new Vector3(64f, 512f, 64f), Planar = true, LeadSeconds = 2f, MaxLeadSpeed = 8000f };
+            Assert.AreEqual(8000f, ChunkGridDefinition.FromJson(fast.ToJson()).MaxLeadSpeed);
+            Assert.IsNotNull(new ChunkGridDefinition { MaxLeadSpeed = -1f }.Validate());
+        }
+
+        [Test]
         public void AClientsChunkInterestRoundTrips()
         {
             var w = new NetworkWriter();

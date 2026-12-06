@@ -54,6 +54,12 @@ namespace Nebula
         /// ground. 0 (the default) asks for every wanted chunk at once.
         /// </summary>
         public int RequestsPerTick;
+        /// <summary>
+        /// The fastest a pawn is taken to travel, in metres per second, for the lead (<see cref="LeadSeconds"/>): a faster move between two
+        /// policy ticks reads as a jump (a teleport, a respawn) and leads nothing (<see cref="RuntimeGridAllocator.MaxLeadSpeed"/>). Raise it
+        /// for a grid that fast vehicles cross on purpose. 0 (the default) keeps the allocator's own, 2,000 m/s.
+        /// </summary>
+        public float MaxLeadSpeed;
 
         /// <summary>The reason this grid cannot be activated, or null when it is well formed.</summary>
         public string Validate()
@@ -65,6 +71,7 @@ namespace Nebula
             if (LeadSeconds < 0f) return "a chunk grid's lead cannot be negative";
             if (Reach < 0f) return "a chunk grid's reach cannot be negative";
             if (RequestsPerTick < 0) return "a chunk grid's requests per tick cannot be negative";
+            if (MaxLeadSpeed < 0f) return "a chunk grid's maximum lead speed cannot be negative";
             return null;
         }
 
@@ -98,6 +105,7 @@ namespace Nebula
             if (LeadSeconds > 0f) w.Prop("lead", LeadSeconds);
             if (Reach > 0f) w.Prop("reach", Reach);
             if (RequestsPerTick > 0) w.Prop("requests", RequestsPerTick);
+            if (MaxLeadSpeed > 0f) w.Prop("maxLeadSpeed", MaxLeadSpeed);
             w.EndObject();
             return sb.ToString();
         }
@@ -122,6 +130,7 @@ namespace Nebula
                 LeadSeconds = (float)ControlPlaneJson.Num(o, "lead"),
                 Reach = (float)ControlPlaneJson.Num(o, "reach"),
                 RequestsPerTick = (int)ControlPlaneJson.Num(o, "requests"),
+                MaxLeadSpeed = (float)ControlPlaneJson.Num(o, "maxLeadSpeed"),
             };
             if (o.TryGetValue("anchor", out var a) && a is List<object> list && list.Count >= 3)
                 d.Anchor = new Vector3Int((int)Num(list[0]), (int)Num(list[1]), (int)Num(list[2]));

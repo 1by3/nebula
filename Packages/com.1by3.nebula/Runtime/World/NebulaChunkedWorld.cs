@@ -283,6 +283,7 @@ namespace Nebula
             allocator.LeadSeconds = Mathf.Max(0f, definition.LeadSeconds);
             allocator.Reach = Mathf.Max(0f, definition.Reach);
             allocator.RequestsPerTick = Mathf.Max(0, definition.RequestsPerTick);
+            if (definition.MaxLeadSpeed > 0f) allocator.MaxLeadSpeed = definition.MaxLeadSpeed;
         }
 
         private void DeactivateHosted(string gridKey)
