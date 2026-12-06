@@ -80,6 +80,83 @@ namespace Nebula.Tests
             Assert.That(Vector3.Distance(new Vector3(3f, 12f, -4f), receiver.transform.position), Is.LessThan(1e-5f));
         }
 
+        private static void SendInput(PairWalker walker, uint tick, Vector3 move)
+        {
+            var w = new NetworkWriter(32);
+            new WalkInput { Move = move }.Serialize(w);
+            var r = new NetworkReader();
+            r.Set(w.ToSegment());
+            walker.ServerReceiveInput(tick, r);
+        }
+
+        private PairWalker MakeWalker(string name, bool stepSkipped)
+        {
+            var go = new GameObject(name);
+            _objects.Add(go);
+            var walker = go.AddComponent<PairWalker>();
+            go.GetComponent<NetworkIdentity>().Initialize();
+            walker.Identity.OwnerClientId = 1;
+            walker.StepSkipped = stepSkipped;
+            return walker;
+        }
+
+        /// <summary>
+        /// A transfer is in flight for a few ticks, and the receiver's first tick is numbered past them. It runs them from
+        /// the carried state with the inputs that came along, so the entity is where its owner predicted it, not those
+        /// ticks short (a hull at 300 m/s was corrected back 50 m after a 5-tick transfer).
+        /// </summary>
+        [Test]
+        public void TheTicksATransferSpentInFlightAreSteppedOnTheReceiver()
+        {
+            PredictedBehaviourBase.ReplaySkippedTicks = true; // as the worker sets it after an occasional hitch
+            var move = new Vector3(300f, 0f, 0f);
+            float dt = NetworkTime.TickInterval;
+            var sender = MakeWalker("sender", stepSkipped: true);
+            sender.Identity.HasAuthority = true;
+            for (uint t = 1; t <= 14; t++) SendInput(sender, t, move); // the owner's inputs run ahead of the worker's ticks
+            for (uint t = 1; t <= 10; t++) { NetworkTime.Tick = t; sender.NetworkTick(t, dt); }
+            var writer = new NetworkWriter(256);
+            sender.WritePendingInputs(writer);
+
+            var receiver = MakeWalker("receiver", stepSkipped: true);
+            var reader = new NetworkReader();
+            reader.Set(writer.ToSegment());
+            receiver.ReadPendingInputs(reader);
+            receiver.Identity.HasAuthority = true;
+            SendInput(receiver, 15, move);
+            NetworkTime.Tick = 15; // five ticks after the sender's last
+            receiver.NetworkTick(15, dt);
+
+            Assert.That(receiver.SimulatedPosition.x, Is.EqualTo(15 * 300f * dt).Within(1e-3f), "ticks 11-14 run from their carried inputs, then 15");
+            Assert.AreEqual(4, receiver.SkippedTicksStepped);
+        }
+
+        /// <summary>An entity that does not step skipped ticks reports the transfer's ticks to its owner as dropped, so the owner re-bases instead of being corrected (NEB-484).</summary>
+        [Test]
+        public void AnEntityThatDoesNotStepReportsTheTransfersTicksAsDropped()
+        {
+            var move = new Vector3(5f, 0f, 0f);
+            float dt = NetworkTime.TickInterval;
+            var sender = MakeWalker("sender", stepSkipped: false);
+            sender.Identity.HasAuthority = true;
+            for (uint t = 1; t <= 12; t++) SendInput(sender, t, move);
+            for (uint t = 1; t <= 10; t++) { NetworkTime.Tick = t; sender.NetworkTick(t, dt); }
+            var writer = new NetworkWriter(256);
+            sender.WritePendingInputs(writer);
+
+            var receiver = MakeWalker("receiver", stepSkipped: false);
+            var reader = new NetworkReader();
+            reader.Set(writer.ToSegment());
+            receiver.ReadPendingInputs(reader);
+            receiver.Identity.HasAuthority = true;
+            NetworkTime.Tick = 14;
+            receiver.NetworkTick(14, dt);
+
+            Assert.IsTrue(receiver.TryGetDroppedTicks(14, out uint from, out uint to));
+            Assert.AreEqual(11u, from);
+            Assert.AreEqual(13u, to);
+        }
+
         [Test]
         public void ABlobWithoutTheStateStillReads()
         {

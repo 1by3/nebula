@@ -1082,6 +1082,12 @@ namespace Nebula
                 HandoverStateReader.Set(state);
                 try { ReadState(HandoverStateReader); }
                 catch (Exception ex) { NebulaLog.Error($"ReadState of {GetType().Name} on {Identity} threw during a handover: {ex.Message}"); }
+                // The state is where the sender left the entity after the tick of its last input, and the ticks the
+                // transfer spent in flight have numbers this worker has already passed. Carry on from that tick, as after
+                // a skip: an entity that steps skipped ticks runs them with the inputs that came along (NEB-412), any other
+                // tells its owner they were dropped (NEB-484). Otherwise its first tick here starts from a state those
+                // ticks old, and the owner is corrected back by them: 50 m for a hull at 300 m/s over a 5-tick transfer.
+                if (LastProcessedInputTick != 0) _lastTickedServerTick = LastProcessedInputTick;
             }
             // A sender without server events to carry writes nothing more.
             if (reader.Remaining >= 5)
