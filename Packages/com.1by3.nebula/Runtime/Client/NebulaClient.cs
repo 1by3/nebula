@@ -1794,17 +1794,6 @@ namespace Nebula
             }
         }
 
-        /// <summary>
-        /// Apply an ownership message. A runtime lease disappearing is also a despawn boundary: the owning worker
-        /// retires every entity in the container before removing the row. Remove those replicas here as part of
-        /// the same message so a delayed or lost entity-despawn packet cannot leave an evacuated, permanently
-        /// stale client object behind.
-        /// <para>
-        /// A <see cref="ContainerOwnershipUpdate.Full"/> message is the complete set of containers this client
-        /// should know about and anything else is forgotten; a delta only adds, changes and removes what it names,
-        /// which is how a client of a large world hears about its own surroundings instead of the whole lease table.
-        /// </para>
-        /// </summary>
         private readonly List<string> _chunkOptOutsSent = new List<string>();
         private readonly List<string> _chunkOptOutsNow = new List<string>();
 
@@ -1846,6 +1835,17 @@ namespace Nebula
             _transport.Send(_gatewayPeer, Delivery.ReliableOrdered, _writer.ToSegment());
         }
 
+        /// <summary>
+        /// Apply an ownership message. A runtime lease disappearing is also a despawn boundary: the owning worker
+        /// retires every entity in the container before removing the row. Remove those replicas here as part of
+        /// the same message so a delayed or lost entity-despawn packet cannot leave an evacuated, permanently
+        /// stale client object behind.
+        /// <para>
+        /// A <see cref="ContainerOwnershipUpdate.Full"/> message is the complete set of containers this client
+        /// should know about and anything else is forgotten; a delta only adds, changes and removes what it names,
+        /// which is how a client of a large world hears about its own surroundings instead of the whole lease table.
+        /// </para>
+        /// </summary>
         internal void ApplyContainerOwnership(in ContainerOwnershipUpdate update)
         {
             using var marker = NebulaMarkers.ClientOwnership.Auto();

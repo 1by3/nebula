@@ -1294,25 +1294,26 @@ namespace Nebula
             rec.Observers.Clear();
         }
 
-        // ------------------------------------------------------------------------------------------- focus hints
+        // ------------------------------------------------------------------------------------------- chunk interest
 
-        /// <summary>
-        /// A client told us where it is looking, in absolute world coordinates. It is an input: malformed
-        /// values are dropped before anything reads them, the rate of attempts is capped before any game code
-        /// runs, and what the point may then do is the server's decision and
-        /// never the client's — the per-client <see cref="FocusMode"/> (<see cref="SetClientFocusMode"/>), which
-        /// an <see cref="IFocusHintPolicy"/> may narrow or widen for this one hint. By default the point is
-        /// clamped to <see cref="InterestSettings.HintMaxDistance"/> of the pawn, and a client with no pawn has
-        /// its hint refused outright rather than being handed the world it has no body in. A client cannot make
-        /// the gateway stream it the map by claiming to look at it.
-        /// </summary>
         /// <summary>
         /// The chunk grids a client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>): its windows leave their rows
         /// out from the next sync on, and a grid it wants again is sent at once, nearest the foci first as the windows always are.
-        /// Only this client's own rows are affected, so it is taken as sent.
+        /// Only this client's own rows are affected, so it is taken as sent. A message that repeats the set it already has changes
+        /// nothing and recomputes nothing.
         /// </summary>
         private void OnClientChunkInterest(ClientConn client, in ClientChunkInterestMsg msg)
         {
+            int count = 0;
+            bool same = true;
+            if (msg.OptedOut != null)
+                foreach (var key in msg.OptedOut)
+                {
+                    if (key == null) continue;
+                    count++;
+                    if (!client.ChunkOptOuts.Contains(key)) same = false;
+                }
+            if (same && count == client.ChunkOptOuts.Count) return;
             client.ChunkOptOuts.Clear();
             if (msg.OptedOut != null) foreach (var key in msg.OptedOut) if (key != null) client.ChunkOptOuts.Add(key);
             SyncOwnershipWindow(client);
@@ -1330,6 +1331,18 @@ namespace Nebula
             return ChunkKeys.TryParsePartId(part, out _) && client.ChunkOptOuts.Contains(row.Instance.ScopeKey ?? "");
         }
 
+        // ------------------------------------------------------------------------------------------- focus hints
+
+        /// <summary>
+        /// A client told us where it is looking, in absolute world coordinates. It is an input: malformed
+        /// values are dropped before anything reads them, the rate of attempts is capped before any game code
+        /// runs, and what the point may then do is the server's decision and
+        /// never the client's — the per-client <see cref="FocusMode"/> (<see cref="SetClientFocusMode"/>), which
+        /// an <see cref="IFocusHintPolicy"/> may narrow or widen for this one hint. By default the point is
+        /// clamped to <see cref="InterestSettings.HintMaxDistance"/> of the pawn, and a client with no pawn has
+        /// its hint refused outright rather than being handed the world it has no body in. A client cannot make
+        /// the gateway stream it the map by claiming to look at it.
+        /// </summary>
         private void OnClientFocusHint(ClientConn client, in ClientFocusHintMsg msg)
         {
             // Hints are sequenced and the clear is reliable, so they can cross: anything from before the newest

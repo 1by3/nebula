@@ -644,7 +644,6 @@ namespace Nebula
                 else if (_chunkOptOuts.Contains(gridKey)) return;
                 _chunkOptOuts.Add(gridKey);
             }
-            ChunkInterestVersion++;
         }
 
         /// <summary>Whether this entity itself (not a carrier it rides in) said it needs no chunks of <paramref name="gridKey"/>.</summary>
@@ -671,9 +670,6 @@ namespace Nebula
 
         /// <summary>The grid keys this entity itself opted out of (<see cref="SetChunkInterest"/>); empty while there are none.</summary>
         public IReadOnlyList<string> ChunkOptOuts => (IReadOnlyList<string>)_chunkOptOuts ?? System.Array.Empty<string>();
-
-        /// <summary>Bumped by every change of any entity's chunk interest in this process: a cheap "has anything changed" for whoever reports it.</summary>
-        internal static int ChunkInterestVersion;
 
         public Container Container { get; internal set; }
         /// <summary>

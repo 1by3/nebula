@@ -283,7 +283,8 @@ namespace Nebula
             allocator.LeadSeconds = Mathf.Max(0f, definition.LeadSeconds);
             allocator.Reach = Mathf.Max(0f, definition.Reach);
             allocator.RequestsPerTick = Mathf.Max(0, definition.RequestsPerTick);
-            if (definition.MaxLeadSpeed > 0f) allocator.MaxLeadSpeed = definition.MaxLeadSpeed;
+            // A definition that drops its own speed when the grid is re-activated goes back to the default.
+            allocator.MaxLeadSpeed = definition.MaxLeadSpeed > 0f ? definition.MaxLeadSpeed : RuntimeGridAllocator.DefaultMaxLeadSpeed;
         }
 
         private void DeactivateHosted(string gridKey)

@@ -78,11 +78,6 @@ namespace Nebula
         /// </summary>
         ClientFocusHint = 23,
         /// <summary>
-        /// Client -> gateway: the chunk grids the client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>). It only
-        /// withholds rows from the client that sends it.
-        /// </summary>
-        ClientChunkInterest = 54,
-        /// <summary>
         /// Client -> gateway: the player is leaving for good (<see cref="GoodbyeMsg"/>, protocol 23). The gateway ends
         /// the session at once: the worker removes the pawn without waiting out
         /// <see cref="NebulaConfig.SessionReclaimSeconds"/>, and the gateway closes the link.
@@ -212,6 +207,11 @@ namespace Nebula
         /// for a reply. The gateway sends the same message itself when it drops the request.
         /// </summary>
         ClientRequestReply = 56,
+        /// <summary>
+        /// Client -> gateway: the chunk grids the client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>). It only
+        /// withholds rows from the client that sends it, and a client that never opts out of a grid never sends it.
+        /// </summary>
+        ClientChunkInterest = 57,
     }
 
     public enum PeerRole : byte
@@ -501,16 +501,11 @@ namespace Nebula
     }
 
     /// <summary>
-    /// Client -> gateway: the player is leaving for good (<see cref="MsgId.Goodbye"/>, protocol 23). No body. The
-    /// gateway ends the session at once, without the reclaim grace, and closes the link; that close is how the
-    /// client knows the goodbye arrived.
-    /// </summary>
-    /// <summary>
-    /// Client -> gateway, reliable ordered, sent when it changes: the chunk grids this client's pawn (or a
-    /// carrier it rides in) needs no chunks of now (<see cref="NetworkIdentity.SetChunkInterest"/>). The gateway sends it no window of
-    /// those grids' chunks around its foci until the set changes again; the rows its entities stand in are sent as always. It can only
-    /// withhold rows from the client that sends it. Additive: a gateway that predates it ignores it (with a warning) and sends the
-    /// windows as before.
+    /// Client -> gateway (<see cref="MsgId.ClientChunkInterest"/>), reliable ordered, sent only when it changes: the chunk grids this
+    /// client's pawn (or a carrier it rides in) needs no chunks of now (<see cref="NetworkIdentity.SetChunkInterest"/>). The gateway sends
+    /// it no window of those grids' chunks around its foci until the set changes again; the rows its entities stand in are sent as always.
+    /// It can only withhold rows from the client that sends it. Additive: a client that never opts out never sends it, and a gateway
+    /// that predates it ignores it (with a warning) and sends the windows as before.
     /// </summary>
     public struct ClientChunkInterestMsg
     {
@@ -520,6 +515,7 @@ namespace Nebula
         /// <summary>The most grid keys one message carries; a longer list is cut there.</summary>
         public const int MaxGrids = 64;
 
+        /// <summary>Write the message, its id first.</summary>
         public void Write(NetworkWriter w)
         {
             w.WriteByte((byte)MsgId.ClientChunkInterest);
@@ -528,6 +524,7 @@ namespace Nebula
             for (int i = 0; i < n; i++) w.WriteString(OptedOut[i] ?? "");
         }
 
+        /// <summary>Read the message's body, its id already read. At most <see cref="MaxGrids"/> keys are read.</summary>
         public static ClientChunkInterestMsg Read(NetworkReader r)
         {
             int n = Math.Min((int)r.ReadByte(), MaxGrids);
@@ -537,6 +534,11 @@ namespace Nebula
         }
     }
 
+    /// <summary>
+    /// Client -> gateway: the player is leaving for good (<see cref="MsgId.Goodbye"/>, protocol 23). No body. The
+    /// gateway ends the session at once, without the reclaim grace, and closes the link; that close is how the
+    /// client knows the goodbye arrived.
+    /// </summary>
     public struct GoodbyeMsg
     {
         public void Write(NetworkWriter w) => w.WriteByte((byte)MsgId.Goodbye);

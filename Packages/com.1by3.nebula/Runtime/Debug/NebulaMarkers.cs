@@ -15,7 +15,9 @@ namespace Nebula
         public static readonly ProfilerMarker ClientSnapshot = new ProfilerMarker("nebula.client.snapshot");
         /// <summary>Variable and map updates applied to replicas.</summary>
         public static readonly ProfilerMarker ClientVars = new ProfilerMarker("nebula.client.vars");
+        /// <summary>Entity spawns applied: replicas created.</summary>
         public static readonly ProfilerMarker ClientSpawn = new ProfilerMarker("nebula.client.spawn");
+        /// <summary>Entity despawns applied: replicas destroyed.</summary>
         public static readonly ProfilerMarker ClientDespawn = new ProfilerMarker("nebula.client.despawn");
         /// <summary>A container ownership message: runtime containers registered and pruned, retired replicas despawned, leases applied.</summary>
         public static readonly ProfilerMarker ClientOwnership = new ProfilerMarker("nebula.client.ownership");

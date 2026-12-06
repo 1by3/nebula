@@ -158,6 +158,15 @@ namespace Nebula.Tests
         }
 
         [Test]
+        public void EveryMessageIdIsUsedOnce()
+        {
+            // A C# enum takes two names with one value without a word; on the wire they would be one message.
+            var ids = new HashSet<byte>();
+            foreach (MsgId id in System.Enum.GetValues(typeof(MsgId))) ids.Add((byte)id);
+            Assert.AreEqual(System.Enum.GetNames(typeof(MsgId)).Length, ids.Count, "two names of MsgId share an id");
+        }
+
+        [Test]
         public void TheSettingRowCarriesTheScopeTheHostAndTheGrid()
         {
             var definition = Ground;

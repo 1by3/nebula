@@ -88,9 +88,12 @@ namespace Nebula.World
         public float LeadSeconds { get; set; }
         /// <summary>
         /// Speeds above this, in metres per second, are read as a jump (a teleport, a respawn) rather than travel, and
-        /// lead nothing.
+        /// lead nothing. <see cref="DefaultMaxLeadSpeed"/> unless the grid's definition sets
+        /// <see cref="ChunkGridDefinition.MaxLeadSpeed"/>.
         /// </summary>
-        public float MaxLeadSpeed { get; set; } = 2000f;
+        public float MaxLeadSpeed { get; set; } = DefaultMaxLeadSpeed;
+        /// <summary>The <see cref="MaxLeadSpeed"/> of a grid whose definition sets none: 2,000 m/s.</summary>
+        public const float DefaultMaxLeadSpeed = 2000f;
         /// <summary>
         /// A hosted grid only (<see cref="ChunkGridDefinition.Reach"/>): how far outside the host's box, in metres, a
         /// pawn (or the point its lead reaches) still counts. 0 counts pawns inside the box only. The pawn must also be
