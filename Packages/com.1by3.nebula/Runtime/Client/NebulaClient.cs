@@ -1018,7 +1018,9 @@ namespace Nebula
             if (_transport == null) return; // not initialised (a stray component), or torn down
             // Messages are applied to the simulated pose: the correction offset the last frame drew comes off first.
             RemoveDrawnOffsets();
-            _transport.Poll(HandleTransportEvent);
+            NebulaMarkers.ClientPoll.Begin();
+            try { _transport.Poll(HandleTransportEvent); }
+            finally { NebulaMarkers.ClientPoll.End(); }
             // Corrections replayed back to back held the pawn's frame at its simulation pose (NEB-445); it is drawn now.
             PhysicsFrames.ReleaseSimulationPose();
             // Corrections queued for the next fixed step (NEB-445) that no fixed step will take: replayed here, as before.
@@ -1105,6 +1107,7 @@ namespace Nebula
             else _renderOffset += (desiredOffset - _renderOffset) * Math.Min(1.0, RenderOffsetRatePerSecond * Time.unscaledDeltaTime);
             _renderTick = now + _renderOffset;
             NetworkTime.RenderTick = _renderTick;
+            NebulaMarkers.ClientRemoteTick.Begin();
             foreach (var e in _entities.Values)
             {
                 // A replica whose object is gone without a despawn (destroyed by game code, or with a parent) has
@@ -1114,16 +1117,19 @@ namespace Nebula
                 // An entity whose state arrives further apart than the render delay is drawn behind by its own gap.
                 e.RemoteTick(_renderTick - e.UpdateGap.Advance(RenderDelayTicks, Config.SlowUpdateMaxDelayTicks, Time.unscaledDeltaTime));
             }
+            NebulaMarkers.ClientRemoteTick.End();
             if (_destroyedScratch.Count > 0) DropDestroyed();
             TrackCarrier();
             FollowLocalScope();
             // Physics frames: sample their motion and put every frame root at its frame's world pose, now that the
             // carriers were interpolated, so everything that runs after this (cameras) sees one world (D11, D14).
+            NebulaMarkers.ClientFrames.Begin();
             PhysicsFrames.UpdateStates(NetworkTime.Tick, Time.deltaTime);
             PhysicsFrames.SyncAllContent();
             PhysicsFrames.ContentAnchor = ActiveContentAnchor;
             PhysicsFrames.InstallDrawHooks();
             PhysicsFrames.PoseForRender();
+            NebulaMarkers.ClientFrames.End();
             // Last, so cameras and renderers later in the frame see the drawn pose (docs: prediction, correction smoothing).
             ApplyDrawnOffsets(Time.unscaledDeltaTime);
         }
@@ -1257,6 +1263,7 @@ namespace Nebula
             // Each step holds its frame at its simulation pose for the next (NEB-445): moving a frame moves every
             // collider in it, so the frame moves there once and back once, whatever the number of steps. It goes back
             // before Update (PhysicsFrames.HoldThroughFixedSteps), or after this FixedUpdate with that off.
+            using var predictMarker = NebulaMarkers.ClientPredict.Auto();
             try
             {
                 // Corrections received since the last fixed step, replayed in this step's hold, before the step: where
@@ -1769,14 +1776,14 @@ namespace Nebula
                     ApplyContainerOwnership(ContainerOwnershipMsg.Read(r));
                     break;
                 }
-                case MsgId.EntitySpawn: OnEntitySpawn(EntitySpawnMsg.Read(r)); break;
-                case MsgId.EntityDespawn: OnEntityDespawn(EntityDespawnMsg.Read(r)); break;
-                case MsgId.EntityVars: _varsPacketsIn++; OnEntityVars(EntityVarsMsg.Read(r)); break;
-                case MsgId.EntityMaps: OnEntityMaps(EntityMapsMsg.Read(r)); break;
+                case MsgId.EntitySpawn: using (NebulaMarkers.ClientSpawn.Auto()) OnEntitySpawn(EntitySpawnMsg.Read(r)); break;
+                case MsgId.EntityDespawn: using (NebulaMarkers.ClientDespawn.Auto()) OnEntityDespawn(EntityDespawnMsg.Read(r)); break;
+                case MsgId.EntityVars: _varsPacketsIn++; using (NebulaMarkers.ClientVars.Auto()) OnEntityVars(EntityVarsMsg.Read(r)); break;
+                case MsgId.EntityMaps: using (NebulaMarkers.ClientVars.Auto()) OnEntityMaps(EntityMapsMsg.Read(r)); break;
                 case MsgId.EntityRpc: _rpcPacketsIn++; OnEntityRpc(EntityRpcMsg.Read(r)); break;
-                case MsgId.WorldState: _statePacketsIn++; OnWorldState(r); break;
-                case MsgId.EntityState: OnEntityState(EntitySyncMsg.Read(r)); break;
-                case MsgId.OwnerState: OnOwnerState(OwnerStateMsg.Read(r)); break;
+                case MsgId.WorldState: _statePacketsIn++; using (NebulaMarkers.ClientSnapshot.Auto()) OnWorldState(r); break;
+                case MsgId.EntityState: using (NebulaMarkers.ClientSnapshot.Auto()) OnEntityState(EntitySyncMsg.Read(r)); break;
+                case MsgId.OwnerState: using (NebulaMarkers.ClientSnapshot.Auto()) OnOwnerState(OwnerStateMsg.Read(r)); break;
                 case MsgId.FarEntities: OnFarEntities(r); break;
                 case MsgId.FarPoses: OnFarPoses(r); break;
                 case MsgId.ClientRequestReply: OnClientRequestReply(ClientRequestReplyMsg.Read(r)); break;
@@ -1799,6 +1806,7 @@ namespace Nebula
         /// </summary>
         internal void ApplyContainerOwnership(in ContainerOwnershipUpdate update)
         {
+            using var marker = NebulaMarkers.ClientOwnership.Auto();
             var entries = update.Upserts;
             // Runtime containers come and go with their lease rows: register the ones that carry a box, forget the rest.
             _runtimeKeep.Clear();
@@ -1858,8 +1866,11 @@ namespace Nebula
             {
                 foreach (var id in update.Removes) ContainerRegistry.ForgetLease(id);
             }
-            ContainerRegistry.NotifyLeasesChanged();
-            ContainerOwnershipChanged?.Invoke();
+            using (NebulaMarkers.ClientOwnershipHandlers.Auto())
+            {
+                ContainerRegistry.NotifyLeasesChanged();
+                ContainerOwnershipChanged?.Invoke();
+            }
         }
 
         // ---------------------------------------------------------------------------------------- entities

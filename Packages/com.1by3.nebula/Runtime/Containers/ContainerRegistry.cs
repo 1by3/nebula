@@ -881,6 +881,7 @@ namespace Nebula
         /// </summary>
         public static void SyncRuntime(IReadOnlyList<LeaseInfo> leases)
         {
+            using var marker = NebulaMarkers.RegistrySync.Auto();
             RuntimeKeep.Clear();
             for (int i = 0; i < leases.Count; i++)
             {

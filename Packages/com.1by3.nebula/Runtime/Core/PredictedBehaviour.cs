@@ -1285,6 +1285,7 @@ namespace Nebula
         /// <summary>Re-run every predicted tick after <paramref name="serverTick"/> from the state just applied, recording where each ended.</summary>
         private void Replay(uint serverTick)
         {
+            using var marker = NebulaMarkers.Replay.Auto();
             // The pose the replay starts from is the worker's at serverTick: the tick poses are rebuilt from it.
             ResetPredictedTickPose();
             if (_clientTick <= serverTick) return;
