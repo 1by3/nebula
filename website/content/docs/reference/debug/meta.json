@@ -1,4 +1,4 @@
 {
   "title": "Debug",
-  "pages": ["interest-probe", "nebula-debug-overlay", "nebula-profiler", "profile-section"]
+  "pages": ["interest-probe", "nebula-debug-overlay", "nebula-markers", "nebula-profiler", "profile-section"]
 }

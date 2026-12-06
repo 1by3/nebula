@@ -373,6 +373,7 @@ Inspect messages exchanged by clients, the gateway, and workers.
 | [AuthorityCallReplyMsg](/docs/reference/protocol/authority-call-reply-msg) | Struct. The outcome of an AuthorityCallMsg that set AuthorityCallFlags.WantsReply (MsgId.AuthorityRpcReply), sent by the worker that decided it to the worker whose index the call id carries. |
 | [AuthorityTransferMsg](/docs/reference/protocol/authority-transfer-msg) | Struct. The authority event. |
 | [ByteArrayComparer](/docs/reference/protocol/byte-array-comparer) | Class. Compares byte arrays by content: how a party without game types keys a map (the gateway's cache). |
+| [ClientChunkInterestMsg](/docs/reference/protocol/client-chunk-interest-msg) | Struct. Client -\> gateway (MsgId.ClientChunkInterest), reliable ordered, sent only when it changes: the chunk grids this client's pawn (or a carrier it rides in) needs no chunks of now (NetworkIdentity.SetChunkInterest). |
 | [ClientFocusHintMsg](/docs/reference/protocol/client-focus-hint-msg) | Struct. Client -\> gateway: where the player is looking, as a hint for interest (a sniper scope, an RTS camera). |
 | [ClientInputMsg](/docs/reference/protocol/client-input-msg) | Struct. A short run of recent inputs (redundant against loss). |
 | [ClientRequestFlags](/docs/reference/protocol/client-request-flags) | Enum. Flags on a ClientRequestMsg and a ClientRequestRoutedMsg. |
@@ -468,6 +469,7 @@ Display mesh status and measure worker tick sections.
 | --- | --- |
 | [InterestProbe](/docs/reference/debug/interest-probe) | Class. A client-side watchdog for interest management and content streaming: once a second it writes one machine-parsable line saying what this client can currently see and whether any of it is wrong. |
 | [NebulaDebugOverlay](/docs/reference/debug/nebula-debug-overlay) | Class. IMGUI status overlay for every role. |
+| [NebulaMarkers](/docs/reference/debug/nebula-markers) | Static class. Unity Profiler markers around the parts of a client's and a worker's frame that apply what the mesh sent: they name those stretches in a capture, and a game can read them with a ProfilerRecorder (development builds and the Editor; a rele... |
 | [NebulaProfiler](/docs/reference/debug/nebula-profiler) | Static class. Where a worker's tick goes. |
 | [ProfileSection](/docs/reference/debug/profile-section) | Class. A named stretch of code whose cost is accumulated by NebulaProfiler. |
 

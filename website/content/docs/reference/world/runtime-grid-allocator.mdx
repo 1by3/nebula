@@ -19,6 +19,8 @@ With [`LeadSeconds`](#leadseconds) set, a moving pawn also has a ring leased aro
 
 For a grid hosted by a container ([`RuntimeGrid.IsHosted`](/docs/reference/world/runtime-grid#ishosted), `docs/container-tree.md` D22) the ring is computed in the host's own coordinates, every chunk is requested as a leased child of the host, and only pawns inside the host's box, or within [`Reach`](#reach) metres of it, count. Nothing is requested while the host is not in this process.
 
+A pawn that said it needs none of this grid's chunks now ([`NetworkIdentity.SetChunkInterest`](/docs/reference/core/network-identity#setchunkinterest)), itself or through a carrier it rides in, does not count. With [`RequestsPerTick`](#requestspertick) set, the chunks wanted for the first time are asked for nearest first, that many a tick.
+
 ## Constructors
 
 ### RuntimeGridAllocator [#runtimegridallocator]
@@ -26,6 +28,16 @@ For a grid hosted by a container ([`RuntimeGrid.IsHosted`](/docs/reference/world
 ```csharp
 public RuntimeGridAllocator(NebulaWorker worker, RuntimeGrid grid);
 ```
+
+## Fields
+
+### DefaultMaxLeadSpeed [#defaultmaxleadspeed]
+
+```csharp
+public const float DefaultMaxLeadSpeed = 2000f;
+```
+
+The [`MaxLeadSpeed`](#maxleadspeed) of a grid whose definition sets none: 2,000 m/s.
 
 ## Properties
 
@@ -64,10 +76,10 @@ Seconds of travel leased ahead of a moving pawn ([`ChunkGridDefinition.LeadSecon
 ### MaxLeadSpeed [#maxleadspeed]
 
 ```csharp
-public float MaxLeadSpeed { get; set; } = 2000f;
+public float MaxLeadSpeed { get; set; } = DefaultMaxLeadSpeed;
 ```
 
-Speeds above this, in metres per second, are read as a jump (a teleport, a respawn) rather than travel, and lead nothing.
+Speeds above this, in metres per second, are read as a jump (a teleport, a respawn) rather than travel, and lead nothing. [`DefaultMaxLeadSpeed`](#defaultmaxleadspeed) unless the grid's definition sets [`ChunkGridDefinition.MaxLeadSpeed`](/docs/reference/world/chunk-grid-definition#maxleadspeed).
 
 ### Reach [#reach]
 
@@ -76,6 +88,22 @@ public float Reach { get; set; }
 ```
 
 A hosted grid only ([`ChunkGridDefinition.Reach`](/docs/reference/world/chunk-grid-definition#reach)): how far outside the host's box, in metres, a pawn (or the point its lead reaches) still counts. 0 counts pawns inside the box only. The pawn must also be within this distance of the box of the cell it is over ([`IChunkGridGeometry.BoundsOf`](/docs/reference/world/i-chunk-grid-geometry#boundsof)): where the cells' boxes fill the host, as a lattice's columns do, that is the same rule; where they don't, as a sphere's cells inside its bounding cube, a pawn high over the cells leases nothing.
+
+### RequestsPerTick [#requestspertick]
+
+```csharp
+public int RequestsPerTick { get; set; }
+```
+
+How many chunks this allocator asks for for the first time per policy tick ([`ChunkGridDefinition.RequestsPerTick`](/docs/reference/world/chunk-grid-definition#requestspertick)), nearest to its pawns first; the rest stay wanted and are asked for on the following ticks. Chunks already asked for, already registered or pinned are touched every tick whatever the budget. 0 (the default) asks for every wanted chunk at once, as before. It paces a burst: a pawn arriving, a teleport, or one that wants chunks again after [`NetworkIdentity.SetChunkInterest`](/docs/reference/core/network-identity#setchunkinterest) said it needed none, so the leases, registrations and loads behind them arrive over a few ticks instead of in one frame.
+
+### DeferredRequests [#deferredrequests]
+
+```csharp
+public int DeferredRequests { get; }
+```
+
+Wanted chunks left for a later tick by [`RequestsPerTick`](#requestspertick) at the last [`Tick`](#tick) (diagnostics).
 
 ### Grid [#grid]
 
