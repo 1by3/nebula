@@ -47,6 +47,13 @@ namespace Nebula
         /// leases nothing. A root grid ignores it.
         /// </summary>
         public float Reach;
+        /// <summary>
+        /// How many chunks a worker's allocator asks for for the first time per policy tick (four a second), nearest to its pawns
+        /// first; the rest stay wanted and follow on the next ticks (<see cref="RuntimeGridAllocator.RequestsPerTick"/>). It paces a
+        /// burst, such as a vehicle that needed no chunks (<see cref="NetworkIdentity.SetChunkInterest"/>) coming down to the
+        /// ground. 0 (the default) asks for every wanted chunk at once.
+        /// </summary>
+        public int RequestsPerTick;
 
         /// <summary>The reason this grid cannot be activated, or null when it is well formed.</summary>
         public string Validate()
@@ -57,6 +64,7 @@ namespace Nebula
             if (Ring < 0) return "a chunk grid's ring cannot be negative";
             if (LeadSeconds < 0f) return "a chunk grid's lead cannot be negative";
             if (Reach < 0f) return "a chunk grid's reach cannot be negative";
+            if (RequestsPerTick < 0) return "a chunk grid's requests per tick cannot be negative";
             return null;
         }
 
@@ -89,6 +97,7 @@ namespace Nebula
             // the allocator would take the unchanged grid for a changed definition.
             if (LeadSeconds > 0f) w.Prop("lead", LeadSeconds);
             if (Reach > 0f) w.Prop("reach", Reach);
+            if (RequestsPerTick > 0) w.Prop("requests", RequestsPerTick);
             w.EndObject();
             return sb.ToString();
         }
@@ -112,6 +121,7 @@ namespace Nebula
                 RetireSeconds = (float)ControlPlaneJson.Num(o, "retire"),
                 LeadSeconds = (float)ControlPlaneJson.Num(o, "lead"),
                 Reach = (float)ControlPlaneJson.Num(o, "reach"),
+                RequestsPerTick = (int)ControlPlaneJson.Num(o, "requests"),
             };
             if (o.TryGetValue("anchor", out var a) && a is List<object> list && list.Count >= 3)
                 d.Anchor = new Vector3Int((int)Num(list[0]), (int)Num(list[1]), (int)Num(list[2]));

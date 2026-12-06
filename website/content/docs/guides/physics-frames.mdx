@@ -357,6 +357,22 @@ NebulaChunkedWorld.ActivateHostedGrid(worker.ControlPlane, planet.Carried, "plan
 
 For a grid whose cells are not boxes in a row, such as the six faces of a cube-sphere, implement `IChunkGridGeometry` and return it from `NebulaChunkedWorld.HostedGeometry` on every process. Nebula then asks it which cell a point is in, each cell's box, and each cell's neighbours. A player leases chunks only within `Reach` of the box of the cell below them, so a ship flying high inside a sphere's bounding cube leases no ground until it comes down.
 
+### Say when an entity needs no chunks
+
+`Reach` is a fixed distance. When your game knows better, for example that a ship flying fast and high has no use for ground it can't touch, tell Nebula per entity:
+
+```csharp
+// On the worker that simulates the ship, and on the client of a player aboard it:
+ship.Identity.SetChunkInterest("planet/terra", wanted: false);
+// ...and back when it comes down:
+ship.Identity.SetChunkInterest("planet/terra", wanted: true);
+```
+
+- While an entity, or any carrier it rides in, needs no chunks of a grid, the worker's allocator leases none for it. Its crew follow the ship, so set it on the carrier.
+- The entity stays filed where Nebula files any entity with no chunk under it, and the chunks it already holds retire as usual.
+- On the client, the gateway sends no window of that grid's chunks around the player until it is wanted again. Only the rows of that client are affected. The state is local to each process and does not replicate, so set it on the worker and on the client from the same rule.
+- When it is wanted again, the allocator asks for the ring and lead nearest first. Set `RequestsPerTick` on the grid's definition to pace that burst: the allocator asks for that many new chunks per policy tick (four ticks a second), and the rest follow on later ticks.
+
 ## Put a portal in a framed container
 
 A [portal](/docs/guides/instancing) can stand on a planet that is a carrier, such as a door into a cave or a building built as an instance. The planet's side of the portal simulates in the planet's frame, so everything Nebula builds for that side stands in the frame's physics scene, in the frame's coordinates, wherever the planet is in its scope and however it turns: the thin collider over the opening, the copy of the other side's static geometry in the doorway, and the kinematic proxies of the bodies that straddle the face. A crate resting across such a door sleeps, and a pawn on the planet predicts against the same pieces on a client.

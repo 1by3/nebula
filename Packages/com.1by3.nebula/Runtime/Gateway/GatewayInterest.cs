@@ -1306,6 +1306,30 @@ namespace Nebula
         /// its hint refused outright rather than being handed the world it has no body in. A client cannot make
         /// the gateway stream it the map by claiming to look at it.
         /// </summary>
+        /// <summary>
+        /// The chunk grids a client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>): its windows leave their rows
+        /// out from the next sync on, and a grid it wants again is sent at once, nearest the foci first as the windows always are.
+        /// Only this client's own rows are affected, so it is taken as sent.
+        /// </summary>
+        private void OnClientChunkInterest(ClientConn client, in ClientChunkInterestMsg msg)
+        {
+            client.ChunkOptOuts.Clear();
+            if (msg.OptedOut != null) foreach (var key in msg.OptedOut) if (key != null) client.ChunkOptOuts.Add(key);
+            SyncOwnershipWindow(client);
+        }
+
+        /// <summary>
+        /// Whether the row <paramref name="id"/> is a chunk of a grid <paramref name="client"/> opted out of: a hosted chunk names its grid
+        /// in its part id, and a root chunk's grid is keyed by its scope.
+        /// </summary>
+        private bool OptedOutRow(ClientConn client, string id)
+        {
+            if (client.ChunkOptOuts.Count == 0 || !_ownershipById.TryGetValue(id, out var row) || row.Instance == null) return false;
+            string part = row.Instance.PartId;
+            if (ChunkKeys.TryParseHostedPartId(part, out var gridKey, out _)) return client.ChunkOptOuts.Contains(gridKey);
+            return ChunkKeys.TryParsePartId(part, out _) && client.ChunkOptOuts.Contains(row.Instance.ScopeKey ?? "");
+        }
+
         private void OnClientFocusHint(ClientConn client, in ClientFocusHintMsg msg)
         {
             // Hints are sequenced and the clear is reliable, so they can cross: anything from before the newest
@@ -1982,7 +2006,7 @@ namespace Nebula
                     for (int i = 0; i < _containerScratch.Count; i++)
                     {
                         if (budget <= 0) { truncated = true; return; }
-                        if (Add(_containerScratch[i].ContainerId)) budget--;
+                        if (AddWindowRow(_containerScratch[i].ContainerId)) budget--;
                     }
                     return;
                 }
@@ -1990,7 +2014,7 @@ namespace Nebula
                 for (int i = 0; i < _containerScratch.Count; i++)
                 {
                     if (budget <= 0) { truncated = true; return; }
-                    if (Add(_containerScratch[i].ContainerId)) budget--;
+                    if (AddWindowRow(_containerScratch[i].ContainerId)) budget--;
                 }
             }
             // Every runtime container fixed in a carried frame (a row whose parent is the carrier with frame key
@@ -2008,7 +2032,7 @@ namespace Nebula
                     if (RegionKeys.FrameKeyOf(ContainerRef.Dynamic(ContainerRegistry.CarrierNetIdOf(row.Placement.ParentId))) != frameKey) continue;
                     if (!box.Intersects(new Bounds(row.Placement.Center.ToVector3(), row.Placement.Size))) continue;
                     if (budget <= 0) { truncated = true; return; }
-                    if (Add(kv.Key)) budget--;
+                    if (AddWindowRow(kv.Key)) budget--;
                 }
             }
             // The rows of a portal's window, queried in the scope on its other side only, after the client's own windows and foci have used
@@ -2022,7 +2046,7 @@ namespace Nebula
                 for (int i = 0; i < _containerScratch.Count; i++)
                 {
                     if (budget <= 0) { truncated = true; return; }
-                    if (Add(_containerScratch[i].ContainerId)) budget--;
+                    if (AddWindowRow(_containerScratch[i].ContainerId)) budget--;
                 }
             }
             void AddOf(ulong netId)
@@ -2064,6 +2088,8 @@ namespace Nebula
                     return;
                 }
             }
+            // A window's row, unless it is a chunk of a grid this client's pawn needs none of now (ClientChunkInterestMsg).
+            bool AddWindowRow(string id) => !OptedOutRow(client, id) && Add(id);
             bool Add(string id)
             {
                 if (string.IsNullOrEmpty(id) || !_ownershipById.ContainsKey(id) || !_containerIdSeen.Add(id)) return false;

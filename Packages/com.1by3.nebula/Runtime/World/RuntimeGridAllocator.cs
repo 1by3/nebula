@@ -36,6 +36,11 @@ namespace Nebula.World
     /// pawns inside the host's box, or within <see cref="Reach"/> metres of it, count. Nothing is requested while the
     /// host is not in this process.
     /// </para>
+    /// <para>
+    /// A pawn that said it needs none of this grid's chunks now (<see cref="NetworkIdentity.SetChunkInterest"/>), itself or through a
+    /// carrier it rides in, does not count. With <see cref="RequestsPerTick"/> set, the chunks wanted for the first time are asked for
+    /// nearest first, that many a tick.
+    /// </para>
     /// </summary>
     public sealed class RuntimeGridAllocator
     {
@@ -44,6 +49,10 @@ namespace Nebula.World
         private readonly List<Vector3Int> anchors = new List<Vector3Int>();
         private readonly List<Vector3Int> pins = new List<Vector3Int>();
         private readonly HashSet<ulong> wanted = new HashSet<ulong>();
+        /// <summary><see cref="wanted"/> in the order the ids were first added this tick: anchors, then each pawn's own ring, then its lead line, nearest first.</summary>
+        private readonly List<ulong> wantedOrder = new List<ulong>();
+        /// <summary>Ids this allocator has asked for and not forgotten: re-touching them is free of the <see cref="RequestsPerTick"/> budget.</summary>
+        private readonly HashSet<ulong> requested = new HashSet<ulong>();
         /// <summary>Ids in <see cref="wanted"/> only because they are pinned: kept leased, never re-stamped.</summary>
         private readonly HashSet<ulong> pinnedOnly = new HashSet<ulong>();
         private readonly Dictionary<ulong, float> lastWanted = new Dictionary<ulong, float>();
@@ -90,6 +99,17 @@ namespace Nebula.World
         /// cells inside its bounding cube, a pawn high over the cells leases nothing.
         /// </summary>
         public float Reach { get; set; }
+        /// <summary>
+        /// How many chunks this allocator asks for for the first time per policy tick (<see cref="ChunkGridDefinition.RequestsPerTick"/>),
+        /// nearest to its pawns first; the rest stay wanted and are asked for on the following ticks. Chunks already asked for,
+        /// already registered or pinned are touched every tick whatever the budget. 0 (the default) asks for every wanted chunk at
+        /// once, as before. It paces a burst: a pawn arriving, a teleport, or one that wants chunks again after
+        /// <see cref="NetworkIdentity.SetChunkInterest"/> said it needed none, so the leases, registrations and loads behind
+        /// them arrive over a few ticks instead of in one frame.
+        /// </summary>
+        public int RequestsPerTick { get; set; }
+        /// <summary>Wanted chunks left for a later tick by <see cref="RequestsPerTick"/> at the last <see cref="Tick"/> (diagnostics).</summary>
+        public int DeferredRequests { get; private set; }
 
         public RuntimeGridAllocator(NebulaWorker worker, RuntimeGrid grid)
         {
@@ -162,6 +182,7 @@ namespace Nebula.World
             next = unscaledTime + TickIntervalSeconds;
 
             wanted.Clear();
+            wantedOrder.Clear();
             pinnedOnly.Clear();
             var scope = ReadScope();
             if (definitionChanged) return;
@@ -176,11 +197,13 @@ namespace Nebula.World
                 foreach (var entity in worker.Authoritative)
                     // Only this grid's own pawns: a player standing in another scope must not drag this world's
                     // chunks into being at the coordinate he happens to occupy over there.
-                    if (entity != null && entity.OwnerClientId != 0 && entity.InstanceId == grid.InstanceId) AddPawn(entity, host, unscaledTime);
+                    // And only one that needs this grid's chunks now: an entity (or the carrier it rides in) that said it needs
+                    // none leases none, and is filed where any entity with no chunk under it is (SetChunkInterest).
+                    if (entity != null && entity.OwnerClientId != 0 && entity.InstanceId == grid.InstanceId && entity.WantsChunksOf(grid.GridKey)) AddPawn(entity, host, unscaledTime);
                 for (int i = 0; i < pins.Count; i++)
                 {
                     ulong pinned = grid.IdOf(pins[i]);
-                    if (wanted.Add(pinned)) pinnedOnly.Add(pinned);
+                    if (wanted.Add(pinned)) { pinnedOnly.Add(pinned); wantedOrder.Add(pinned); }
                 }
             }
 
@@ -191,12 +214,25 @@ namespace Nebula.World
 
             MarkPawns.End();
             MarkRequest.Begin();
-            foreach (var id in wanted)
+            // Nearest first (the order they were wanted in); a chunk asked for before, registered or pinned is touched whatever the
+            // budget, and a new one only while the tick's budget lasts (RequestsPerTick).
+            int budget = RequestsPerTick > 0 ? RequestsPerTick : int.MaxValue;
+            int deferred = 0;
+            for (int i = 0; i < wantedOrder.Count; i++)
             {
+                ulong id = wantedOrder[i];
                 lastWanted[id] = unscaledTime;
                 if (!grid.TryCoordOf(id, out var coord)) continue;
-                Request(id, coord, pinnedOnly.Contains(id));
+                bool pinned = pinnedOnly.Contains(id);
+                if (!pinned && !requested.Contains(id) && ContainerRegistry.GetRuntime(id) == null)
+                {
+                    if (budget <= 0) { deferred++; continue; }
+                    budget--;
+                }
+                requested.Add(id);
+                Request(id, coord, pinned);
             }
+            DeferredRequests = deferred;
 
             MarkRequest.End();
             MarkRetire.Begin();
@@ -220,6 +256,10 @@ namespace Nebula.World
             scratch.Clear();
             foreach (var entry in lastWanted) if (!wanted.Contains(entry.Key) && ContainerRegistry.GetRuntime(entry.Key) == null) scratch.Add(entry.Key);
             foreach (var id in scratch) { lastWanted.Remove(id); instances?.Remove(id); }
+            // A chunk no longer wanted and not registered is new again the next time it is wanted (it counts against the budget).
+            scratch.Clear();
+            foreach (var id in requested) if (!wanted.Contains(id) && ContainerRegistry.GetRuntime(id) == null) scratch.Add(id);
+            foreach (var id in scratch) requested.Remove(id);
             MarkRetire.End();
         }
 
@@ -372,7 +412,17 @@ namespace Nebula.World
             // below the one that exists, and the list overload keeps the policy tick allocation-free.
             ring.Clear();
             grid.Neighborhood(center, Ring, ring);
-            for (int i = 0; i < ring.Count; i++) wanted.Add(grid.IdOf(ring[i]));
+            // Nearest first, so a RequestsPerTick budget asks for the centre before the rim: by Chebyshev distance from the
+            // centre, and last any cell a geometry names in other coordinates (across a cube-sphere's face edge).
+            for (int d = 0; d <= Ring + 1; d++)
+                for (int i = 0; i < ring.Count; i++)
+                {
+                    var o = ring[i] - center;
+                    int distance = Mathf.Min(Ring + 1, Mathf.Max(Mathf.Abs(o.x), Mathf.Max(Mathf.Abs(o.y), Mathf.Abs(o.z))));
+                    if (distance != d) continue;
+                    ulong id = grid.IdOf(ring[i]);
+                    if (wanted.Add(id)) wantedOrder.Add(id);
+                }
         }
 
         private ScopeInfo ReadScope()

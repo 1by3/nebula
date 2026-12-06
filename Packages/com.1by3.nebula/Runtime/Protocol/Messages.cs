@@ -78,6 +78,11 @@ namespace Nebula
         /// </summary>
         ClientFocusHint = 23,
         /// <summary>
+        /// Client -> gateway: the chunk grids the client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>). It only
+        /// withholds rows from the client that sends it.
+        /// </summary>
+        ClientChunkInterest = 54,
+        /// <summary>
         /// Client -> gateway: the player is leaving for good (<see cref="GoodbyeMsg"/>, protocol 23). The gateway ends
         /// the session at once: the worker removes the pawn without waiting out
         /// <see cref="NebulaConfig.SessionReclaimSeconds"/>, and the gateway closes the link.
@@ -500,6 +505,38 @@ namespace Nebula
     /// gateway ends the session at once, without the reclaim grace, and closes the link; that close is how the
     /// client knows the goodbye arrived.
     /// </summary>
+    /// <summary>
+    /// Client -> gateway, reliable ordered, sent when it changes: the chunk grids this client's pawn (or a
+    /// carrier it rides in) needs no chunks of now (<see cref="NetworkIdentity.SetChunkInterest"/>). The gateway sends it no window of
+    /// those grids' chunks around its foci until the set changes again; the rows its entities stand in are sent as always. It can only
+    /// withhold rows from the client that sends it. Additive: a gateway that predates it ignores it (with a warning) and sends the
+    /// windows as before.
+    /// </summary>
+    public struct ClientChunkInterestMsg
+    {
+        /// <summary>The grid keys (<see cref="Nebula.World.RuntimeGrid.GridKey"/>) the client's pawn needs no chunks of; empty for none.</summary>
+        public List<string> OptedOut;
+
+        /// <summary>The most grid keys one message carries; a longer list is cut there.</summary>
+        public const int MaxGrids = 64;
+
+        public void Write(NetworkWriter w)
+        {
+            w.WriteByte((byte)MsgId.ClientChunkInterest);
+            int n = OptedOut != null ? Math.Min(OptedOut.Count, MaxGrids) : 0;
+            w.WriteByte((byte)n);
+            for (int i = 0; i < n; i++) w.WriteString(OptedOut[i] ?? "");
+        }
+
+        public static ClientChunkInterestMsg Read(NetworkReader r)
+        {
+            int n = Math.Min((int)r.ReadByte(), MaxGrids);
+            var list = new List<string>(n);
+            for (int i = 0; i < n; i++) list.Add(r.ReadString());
+            return new ClientChunkInterestMsg { OptedOut = list };
+        }
+    }
+
     public struct GoodbyeMsg
     {
         public void Write(NetworkWriter w) => w.WriteByte((byte)MsgId.Goodbye);

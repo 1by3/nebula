@@ -1068,6 +1068,7 @@ namespace Nebula
                 new ClientFocusHintMsg { X = ax, Y = ay, Z = az, Generation = _focusHintGeneration }.Write(_writer);
                 _transport.Send(_gatewayPeer, Delivery.Sequenced, _writer.ToSegment());
             }
+            SyncChunkInterest();
 
             if (Time.unscaledTime >= _nextPing)
             {
@@ -1804,6 +1805,47 @@ namespace Nebula
         /// which is how a client of a large world hears about its own surroundings instead of the whole lease table.
         /// </para>
         /// </summary>
+        private readonly List<string> _chunkOptOutsSent = new List<string>();
+        private readonly List<string> _chunkOptOutsNow = new List<string>();
+
+        /// <summary>
+        /// The chunk grids this client's pawn needs no chunks of now: its own <see cref="NetworkIdentity.SetChunkInterest"/> and that of every
+        /// carrier it rides in. Empty when it has no pawn.
+        /// </summary>
+        public IReadOnlyList<string> ChunkOptOuts => _chunkOptOutsNow;
+
+        /// <summary>
+        /// Tell the gateway, when it changed, which chunk grids this client's pawn (or a carrier it rides in) needs no chunks of
+        /// (<see cref="ClientChunkInterestMsg"/>), so it sends no window of their rows. A new connection starts from none, and is told
+        /// again. A few list comparisons a frame; nothing is sent while nothing changes.
+        /// </summary>
+        private void SyncChunkInterest()
+        {
+            _chunkOptOutsNow.Clear();
+            if (ConnectionState != State.InGame)
+            {
+                _chunkOptOutsSent.Clear();
+                return;
+            }
+            var e = LocalPlayer;
+            for (int hops = 0; hops < 32 && e != null; hops++)
+            {
+                var own = e.ChunkOptOuts;
+                for (int i = 0; i < own.Count; i++) if (!_chunkOptOutsNow.Contains(own[i])) _chunkOptOutsNow.Add(own[i]);
+                var c = e.Container;
+                while (c != null && !c.IsDynamic) c = c.Parent;
+                e = c != null ? c.Carrier : null;
+            }
+            bool same = _chunkOptOutsNow.Count == _chunkOptOutsSent.Count;
+            for (int i = 0; same && i < _chunkOptOutsNow.Count; i++) same = _chunkOptOutsSent.Contains(_chunkOptOutsNow[i]);
+            if (same) return;
+            _chunkOptOutsSent.Clear();
+            _chunkOptOutsSent.AddRange(_chunkOptOutsNow);
+            _writer.Reset();
+            new ClientChunkInterestMsg { OptedOut = _chunkOptOutsSent }.Write(_writer);
+            _transport.Send(_gatewayPeer, Delivery.ReliableOrdered, _writer.ToSegment());
+        }
+
         internal void ApplyContainerOwnership(in ContainerOwnershipUpdate update)
         {
             using var marker = NebulaMarkers.ClientOwnership.Auto();

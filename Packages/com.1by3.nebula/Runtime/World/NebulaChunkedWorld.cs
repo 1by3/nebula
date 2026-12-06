@@ -282,6 +282,7 @@ namespace Nebula
             allocator.RetireAfterSeconds = definition.RetireSeconds > 0f ? definition.RetireSeconds : Mathf.Max(0f, Config != null ? Config.ChunkRetireSeconds : 60f);
             allocator.LeadSeconds = Mathf.Max(0f, definition.LeadSeconds);
             allocator.Reach = Mathf.Max(0f, definition.Reach);
+            allocator.RequestsPerTick = Mathf.Max(0, definition.RequestsPerTick);
         }
 
         private void DeactivateHosted(string gridKey)
