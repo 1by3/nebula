@@ -21,6 +21,16 @@ namespace Nebula
         public static readonly ProfilerMarker ClientOwnership = new ProfilerMarker("nebula.client.ownership");
         /// <summary>The client's handlers of a lease change (<c>ContainerOwnershipChanged</c>), inside <see cref="ClientOwnership"/>.</summary>
         public static readonly ProfilerMarker ClientOwnershipHandlers = new ProfilerMarker("nebula.client.ownership.handlers");
+        /// <summary>Runtime containers named for the first time registered (their boxes and instance frames), inside <see cref="ClientOwnership"/>.</summary>
+        public static readonly ProfilerMarker ClientOwnershipRegister = new ProfilerMarker("nebula.client.ownership.register");
+        /// <summary>Spawns held for a container this client didn't have yet, applied as it registers (inside <see cref="ClientOwnershipRegister"/> when a lease row brings it).</summary>
+        public static readonly ProfilerMarker ClientHeldSpawns = new ProfilerMarker("nebula.client.ownership.heldSpawns");
+        /// <summary>Runtime containers no longer named pruned, their occupants moved to a neighbouring box, inside <see cref="ClientOwnership"/>.</summary>
+        public static readonly ProfilerMarker ClientOwnershipPrune = new ProfilerMarker("nebula.client.ownership.prune");
+        /// <summary>Replicas in pruned runtime containers despawned, inside <see cref="ClientOwnership"/>.</summary>
+        public static readonly ProfilerMarker ClientOwnershipRetire = new ProfilerMarker("nebula.client.ownership.retire");
+        /// <summary>Lease rows applied and forgotten, inside <see cref="ClientOwnership"/>.</summary>
+        public static readonly ProfilerMarker ClientOwnershipLeases = new ProfilerMarker("nebula.client.ownership.leases");
         /// <summary>Every replica interpolated to the render tick.</summary>
         public static readonly ProfilerMarker ClientRemoteTick = new ProfilerMarker("nebula.client.remoteTick");
         /// <summary>Physics frames updated and posed for rendering.</summary>
@@ -29,6 +39,12 @@ namespace Nebula
         public static readonly ProfilerMarker ClientPredict = new ProfilerMarker("nebula.client.predict");
         /// <summary>A prediction correction replayed: the ticks after the server's re-run from its state.</summary>
         public static readonly ProfilerMarker Replay = new ProfilerMarker("nebula.predict.replay");
+        /// <summary>A runtime container being registered: moved into its scope's physics scene (a client; the scene made the first time).</summary>
+        public static readonly ProfilerMarker ContainerPlace = new ProfilerMarker("nebula.containers.place");
+        /// <summary>A runtime container being registered or moved: its neighbours found again.</summary>
+        public static readonly ProfilerMarker ContainerRelink = new ProfilerMarker("nebula.containers.relink");
+        /// <summary>A runtime container registered: its held lease, the <c>RuntimeRegistered</c> handlers, and its held children.</summary>
+        public static readonly ProfilerMarker ContainerRegistered = new ProfilerMarker("nebula.containers.registered");
         /// <summary>A worker, gateway or orchestrator mirroring the runtime containers the control plane names.</summary>
         public static readonly ProfilerMarker RegistrySync = new ProfilerMarker("nebula.registry.syncRuntime");
         /// <summary>A worker taking the control plane's lease table: registration, leases, adoption.</summary>

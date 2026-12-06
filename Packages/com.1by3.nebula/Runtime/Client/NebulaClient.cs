@@ -1861,17 +1861,20 @@ namespace Nebula
                     foreach (var id in update.Removes)
                         if (ContainerRegistry.TryParseRuntimeId(id, out ulong retired)) _runtimeKeep.Remove(retired);
             }
-            if (entries != null) foreach (var e in entries)
+            using (NebulaMarkers.ClientOwnershipRegister.Auto())
             {
-                if (!e.HasBounds || !ContainerRegistry.TryParseRuntimeId(e.ContainerId, out ulong runtimeId)) continue;
-                _runtimeKeep.Add(runtimeId);
-                if (ContainerRegistry.GetRuntime(runtimeId) == null)
+                if (entries != null) foreach (var e in entries)
                 {
-                    // An instance this client's pawn will enter from the scope it stands in shares that scope's frame
-                    // here, so the two are drawn where they are relative to each other through a doorway, both ways, and
-                    // the crossing does not move the pawn in Unity (docs/scope-frames.md D11). Otherwise it is pinned.
-                    ShareInstanceFrame(e.Instance);
-                    ContainerRegistry.RegisterRuntime(runtimeId, e.PlacementOrRoot, e.Instance);
+                    if (!e.HasBounds || !ContainerRegistry.TryParseRuntimeId(e.ContainerId, out ulong runtimeId)) continue;
+                    _runtimeKeep.Add(runtimeId);
+                    if (ContainerRegistry.GetRuntime(runtimeId) == null)
+                    {
+                        // An instance this client's pawn will enter from the scope it stands in shares that scope's frame
+                        // here, so the two are drawn where they are relative to each other through a doorway, both ways, and
+                        // the crossing does not move the pawn in Unity (docs/scope-frames.md D11). Otherwise it is pinned.
+                        ShareInstanceFrame(e.Instance);
+                        ContainerRegistry.RegisterRuntime(runtimeId, e.PlacementOrRoot, e.Instance);
+                    }
                 }
             }
 
@@ -1888,25 +1891,32 @@ namespace Nebula
                 if (container != null && container.IsRuntime && !_runtimeKeep.Contains(container.RuntimeId))
                     _retiredRuntimeEntities.Add(pair.Key);
             }
-            ContainerRegistry.PruneRuntime(_runtimeKeep);
-            foreach (var netId in _retiredRuntimeEntities)
-                if (_entities.TryGetValue(netId, out var entity))
-                    OnEntityDespawn(new EntityDespawnMsg { NetId = netId, Epoch = entity.Epoch });
+            using (NebulaMarkers.ClientOwnershipPrune.Auto())
+                ContainerRegistry.PruneRuntime(_runtimeKeep);
+            using (NebulaMarkers.ClientOwnershipRetire.Auto())
+            {
+                foreach (var netId in _retiredRuntimeEntities)
+                    if (_entities.TryGetValue(netId, out var entity))
+                        OnEntityDespawn(new EntityDespawnMsg { NetId = netId, Epoch = entity.Epoch });
+            }
             _retiredRuntimeEntities.Clear();
 
             _seenLeases.Clear();
-            if (entries != null) foreach (var e in entries)
+            using (NebulaMarkers.ClientOwnershipLeases.Auto())
             {
-                ContainerRegistry.ApplyLease(e.ContainerId, e.WorkerId, e.WorkerIndex, e.Epoch, e.State);
-                _seenLeases.Add(e.ContainerId);
-            }
-            if (update.Full)
-            {
-                foreach (var c in ContainerRegistry.Dynamic) if (!_seenLeases.Contains(c.ContainerId)) ContainerRegistry.ForgetLease(c.ContainerId);
-            }
-            else if (update.Removes != null)
-            {
-                foreach (var id in update.Removes) ContainerRegistry.ForgetLease(id);
+                if (entries != null) foreach (var e in entries)
+                {
+                    ContainerRegistry.ApplyLease(e.ContainerId, e.WorkerId, e.WorkerIndex, e.Epoch, e.State);
+                    _seenLeases.Add(e.ContainerId);
+                }
+                if (update.Full)
+                {
+                    foreach (var c in ContainerRegistry.Dynamic) if (!_seenLeases.Contains(c.ContainerId)) ContainerRegistry.ForgetLease(c.ContainerId);
+                }
+                else if (update.Removes != null)
+                {
+                    foreach (var id in update.Removes) ContainerRegistry.ForgetLease(id);
+                }
             }
             using (NebulaMarkers.ClientOwnershipHandlers.Auto())
             {
@@ -2197,6 +2207,7 @@ namespace Nebula
             var key = container.Ref;
             if (!_pendingByCarrier.TryGetValue(key, out var list)) return;
             _pendingByCarrier.Remove(key);
+            using var marker = NebulaMarkers.ClientHeldSpawns.Auto();
             foreach (var msg in list) OnEntitySpawn(msg);
         }
 

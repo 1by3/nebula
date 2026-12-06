@@ -728,7 +728,8 @@ namespace Nebula
             }
             // A client holds a scope's root container in the scope's physics scene from the moment it exists, empty or not: what a
             // game builds under it (a chunk's colliders) must not collide with the public world's, which is the default scene (NEB-308).
-            if (parent == null && NebulaRuntime.IsClient) InstanceScenes.Place(c);
+            if (parent == null && NebulaRuntime.IsClient)
+                using (NebulaMarkers.ContainerPlace.Auto()) InstanceScenes.Place(c);
             c.RefreshCache();
             if (c.OwnPhysicsFrame) PhysicsFrames.Create(c);
             RuntimeList.Add(c);
@@ -736,14 +737,17 @@ namespace Nebula
             TopologyVersion++;
             ById[c.ContainerId] = c;
             AddToHash(c);
-            RelinkRuntimeNeighbors(c);
-            if (PendingLeases.TryGetValue(c.ContainerId, out var lease))
+            using (NebulaMarkers.ContainerRelink.Auto()) RelinkRuntimeNeighbors(c);
+            using (NebulaMarkers.ContainerRegistered.Auto())
             {
-                PendingLeases.Remove(c.ContainerId);
-                ApplyLease(c.ContainerId, lease.WorkerId, lease.WorkerIndex, lease.Epoch, lease.State);
+                if (PendingLeases.TryGetValue(c.ContainerId, out var lease))
+                {
+                    PendingLeases.Remove(c.ContainerId);
+                    ApplyLease(c.ContainerId, lease.WorkerId, lease.WorkerIndex, lease.Epoch, lease.State);
+                }
+                RuntimeRegistered?.Invoke(c);
+                RegisterPendingChildrenOf(c.ContainerId);
             }
-            RuntimeRegistered?.Invoke(c);
-            RegisterPendingChildrenOf(c.ContainerId);
             return c;
         }
 
