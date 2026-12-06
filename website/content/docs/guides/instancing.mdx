@@ -84,7 +84,7 @@ Preparation loads bundled assets on the client before entry. Entity visibility f
 
 ### Wait for content that finishes loading later
 
-Preparation creates a part's content prefab without blocking a tick: in play mode `InstanceScenes.Prepare` creates the physics scene and then loads and instantiates the prefab asynchronously, and `InstanceScenes.ContentState` reports `Loading` until that is done. A container is never moved into a physics scene that is being unloaded: when its scope is released, or when play mode ends and a dynamic container's children are evacuated as it goes, the container stays where it is. If your content keeps building after that, for example geometry a component generates over several frames, or assets it loads asynchronously, make the crossing wait for it. Otherwise a player can cross into a part whose floor does not exist yet.
+Preparation creates a part's content prefab without blocking a tick: in play mode `InstanceScenes.Prepare` creates the physics scene and then loads and instantiates the prefab asynchronously, and `InstanceScenes.ContentState` reports `Loading` until that is done. A container is never moved into a physics scene that is being unloaded: when its scope is released, or when play mode ends and a dynamic container's children are evacuated as it goes, the container stays where it is, and so does an entity evacuated into a container whose scene is going. If your content keeps building after that, for example geometry a component generates over several frames, or assets it loads asynchronously, make the crossing wait for it. Otherwise a player can cross into a part whose floor does not exist yet.
 
 To make the portal wait, implement `IInstanceContentLoader` on a component in the content prefab:
 

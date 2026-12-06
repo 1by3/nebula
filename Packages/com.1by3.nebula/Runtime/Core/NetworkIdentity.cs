@@ -1951,6 +1951,16 @@ namespace Nebula
 
         /// <summary>A refused carrier cycle was already reported for this entity (cleared by the next placement that succeeds).</summary>
         private bool _carrierCycleWarned;
+        /// <summary>
+        /// This object moved into <paramref name="scene"/>, a root object. A scene Unity is unloading (leaving play mode, or a
+        /// scope's physics scene released) takes nothing: the object stays where it is, as it is about to go too.
+        /// </summary>
+        private void MoveToScene(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded) return;
+            try { SceneManager.MoveGameObjectToScene(gameObject, scene); }
+            catch (ArgumentException) { } // "Destination scene is being unloaded": Unity says so only by throwing
+        }
 
         /// <summary>
         /// Move the entity into <paramref name="container"/>. A dynamic container this entity carries, directly or
@@ -2036,7 +2046,7 @@ namespace Nebula
                 if (root != null && gameObject.scene != root.gameObject.scene)
                 {
                     transform.SetParent(null, true);
-                    SceneManager.MoveGameObjectToScene(gameObject, root.gameObject.scene);
+                    MoveToScene(root.gameObject.scene);
                 }
                 if (root != null) transform.SetParent(root, true);
                 else if (previous != null && (previous.IsDynamic || previous.IsRuntime || fromSpace != null))
@@ -2044,7 +2054,7 @@ namespace Nebula
                     // Out of a departing carrier, a retiring runtime box or a frame's scene, whose objects are about to go.
                     transform.SetParent(null, true);
                     var home = fromSpace != null ? fromSpace.gameObject.scene : default;
-                    if (home.IsValid() && gameObject.scene != home) SceneManager.MoveGameObjectToScene(gameObject, home);
+                    if (home.IsValid() && gameObject.scene != home) MoveToScene(home);
                 }
                 if (convert) SetFramePose(toSpace, position, rotation);
             }
