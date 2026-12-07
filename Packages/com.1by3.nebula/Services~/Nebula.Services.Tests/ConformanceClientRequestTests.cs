@@ -186,13 +186,13 @@ public class ClientRequestRuleTests
     }
 
     [Test]
-    public void TheWindowIs32To33AndTheMessageIdsFollowFarPoses()
+    public void TheWindowIs33To34AndTheMessageIdsFollowFarPoses()
     {
-        Assert.That(HelloMsg.ProtocolVersion, Is.EqualTo((ushort)33));
-        Assert.That(HelloMsg.MinProtocolVersion, Is.EqualTo((ushort)32), "additive: a client of 32 still joins");
+        Assert.That(HelloMsg.ProtocolVersion, Is.EqualTo((ushort)34));
+        Assert.That(HelloMsg.MinProtocolVersion, Is.EqualTo((ushort)33), "additive: a client of 33, the first with client requests, still joins");
         Assert.That(HelloMsg.ClientRequestVersion, Is.EqualTo((ushort)33));
         Assert.That(((int)MsgId.FarPoses, (int)MsgId.ClientRequest, (int)MsgId.ClientRequestRouted, (int)MsgId.ClientRequestReply), Is.EqualTo((53, 54, 55, 56)));
-        Assert.That(ProtocolCompatibility.ClientProtocolAccepted(31), Is.False);
+        Assert.That(ProtocolCompatibility.ClientProtocolAccepted(32), Is.False);
     }
 }
 
@@ -348,16 +348,16 @@ public class ConformanceClientRequestGatewayTests
     }
 
     [Test]
-    public void AClientOfProtocol32StillJoinsAndAProtocol31ClientIsRefused()
+    public void AClientOfProtocol33StillJoinsAndAProtocol32ClientIsRefused()
     {
         using var fleet = Mesh();
-        var old = fleet.Connect(0, "protocol-32");
-        old.AnnounceVersion = 32;
-        var older = fleet.Connect(0, "protocol-31");
-        older.AnnounceVersion = 31;
+        var old = fleet.Connect(0, "protocol-33");
+        old.AnnounceVersion = 33;
+        var older = fleet.Connect(0, "protocol-32");
+        older.AnnounceVersion = 32;
         Assert.That(fleet.Run(() => old.Join == JoinState.Joined && older.Rejected != null, seconds: 15), Is.True);
-        Assert.That(old.Welcome!.Value.NegotiatedVersion, Is.EqualTo((ushort)32));
+        Assert.That(old.Welcome!.Value.NegotiatedVersion, Is.EqualTo((ushort)33));
         Assert.That(older.Rejected!.Value.Code, Is.EqualTo(JoinRejectReason.ProtocolUnsupported));
-        Assert.That(older.Rejected!.Value.SupportedMinVersion, Is.EqualTo((ushort)32));
+        Assert.That(older.Rejected!.Value.SupportedMinVersion, Is.EqualTo((ushort)33));
     }
 }

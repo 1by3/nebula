@@ -31,8 +31,10 @@ namespace Nebula.Tests
             Assert.AreEqual(29, (int)MsgId.PortalWarm);
             Assert.AreEqual(53, (int)MsgId.FarPoses, "protocol 32's compact far poses take the next free id");
             Assert.AreEqual(54, (int)MsgId.ClientRequest, "protocol 33's client requests take the ids after FarPoses (53)");
-            Assert.AreEqual(33, HelloMsg.ProtocolVersion, "30 (motion fidelity), 31 (NEB-484, the dropped ticks), 32 (far classes) and 33 (client requests) are additive, so the window is N-1..N, 32..33");
-            Assert.AreEqual(32, HelloMsg.MinProtocolVersion, "a client of 27 is refused: portals are not additive in meaning (D46); 31 fell out of the N-1 window at 33");
+            Assert.AreEqual(57, (int)MsgId.ClientChunkInterest, "protocol 34's chunk interest takes the id after ClientRequestReply (56)");
+            Assert.AreEqual(34, HelloMsg.ProtocolVersion, "30 (motion fidelity), 31 (NEB-484, the dropped ticks), 32 (far classes), 33 (client requests) and 34 (chunk interest) are additive, so the window is N-1..N, 33..34");
+            Assert.AreEqual(33, HelloMsg.MinProtocolVersion, "a client of 27 is refused: portals are not additive in meaning (D46); 32 fell out of the N-1 window at 34");
+            Assert.AreEqual(34, HelloMsg.ChunkInterestVersion);
         }
 
         [Test]

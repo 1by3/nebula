@@ -97,8 +97,8 @@ namespace Nebula.Tests
             Assert.AreEqual(Vector3.zero, legacy.AngularVelocity);
             Assert.That(Quaternion.Angle(legacy.LocalRotation, entry.LocalRotation), Is.LessThan(0.2f));
             Assert.That((legacy.Velocity - entry.Velocity).magnitude, Is.LessThan(0.1f));
-            Assert.AreEqual(33, HelloMsg.ProtocolVersion, "30 (motion fidelity), 31 (NEB-484, the dropped ticks), 32 (far classes), then 33 (client requests)");
-            Assert.AreEqual(32, HelloMsg.MinProtocolVersion, "all additive, so the window is N and N-1: a client of 32 still joins");
+            Assert.AreEqual(34, HelloMsg.ProtocolVersion, "30 (motion fidelity), 31 (NEB-484, the dropped ticks), 32 (far classes), 33 (client requests), then 34 (chunk interest)");
+            Assert.AreEqual(33, HelloMsg.MinProtocolVersion, "all additive, so the window is N and N-1: a client of 33 still joins");
             Assert.AreEqual(30, HelloMsg.MotionFidelityVersion, "and every client it admits is sent the extensions");
         }
 
