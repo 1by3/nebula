@@ -166,6 +166,7 @@ namespace Nebula
                     Ring = definition.Ring > 0 ? definition.Ring : Ring,
                     RetireAfterSeconds = definition.RetireSeconds > 0f ? definition.RetireSeconds : Mathf.Max(0f, Config.ChunkRetireSeconds),
                     LeadSeconds = Mathf.Max(0f, definition.LeadSeconds),
+                    AffinityGroup = definition.AffinityGroup ?? "",
                 };
                 // The anchor is the scope's guaranteed spawn area and the container routing a client by key finds.
                 // It is pinned rather than anchored: a ring around it on every worker that has ever seen the scope
@@ -282,6 +283,10 @@ namespace Nebula
             allocator.RetireAfterSeconds = definition.RetireSeconds > 0f ? definition.RetireSeconds : Mathf.Max(0f, Config != null ? Config.ChunkRetireSeconds : 60f);
             allocator.LeadSeconds = Mathf.Max(0f, definition.LeadSeconds);
             allocator.Reach = Mathf.Max(0f, definition.Reach);
+            allocator.RequestsPerTick = Mathf.Max(0, definition.RequestsPerTick);
+            // A definition that drops its own speed when the grid is re-activated goes back to the default.
+            allocator.MaxLeadSpeed = definition.MaxLeadSpeed > 0f ? definition.MaxLeadSpeed : RuntimeGridAllocator.DefaultMaxLeadSpeed;
+            allocator.AffinityGroup = definition.AffinityGroup ?? "";
         }
 
         private void DeactivateHosted(string gridKey)

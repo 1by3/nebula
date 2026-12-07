@@ -194,9 +194,17 @@ namespace Nebula
         {
             if (this.FindLease(containerId) != null) return;
             // An inherited container is simulated by its parent's owner: its row only carries the box.
+            bool grouped = !string.IsNullOrEmpty(placement.AffinityGroup) && !placement.IsInherited;
+            // A container of an affinity group that already has an owner is leased to that owner in the same step, whoever
+            // asked: a growing group is never split, not even until the next planning pass (docs/cohesion-hints.md).
+            if (grouped && !string.IsNullOrEmpty(workerId)) workerId = GroupOwner(placement.AffinityGroup) ?? workerId;
             bool owned = !string.IsNullOrEmpty(workerId) && !placement.IsInherited;
+            var hint = ContainerHint.Default;
+            if (grouped) hint.AffinityGroup = placement.AffinityGroup;
             _leases.Add(new LeaseInfo
             {
+                HasHint = grouped,
+                Hint = hint,
                 ContainerId = containerId,
                 WorkerId = owned ? workerId : "",
                 Epoch = owned ? 1UL : 0UL,
@@ -213,6 +221,34 @@ namespace Nebula
                 Instance = instance?.Copy(),
             });
             Touch();
+        }
+
+        /// <summary>
+        /// The worker that holds most of an affinity group's leased containers (an active or pinned row of a registered worker
+        /// that is not dead, its hint naming the group), or null when none does. Ties go to the lower worker id, so the answer
+        /// does not depend on row order.
+        /// </summary>
+        public string GroupOwner(string group)
+        {
+            if (string.IsNullOrEmpty(group)) return null;
+            Dictionary<string, int> count = null;
+            foreach (var l in _leases)
+            {
+                if (!l.HasHint || l.Hint.Group != group || string.IsNullOrEmpty(l.WorkerId)) continue;
+                if (l.State != LeaseState.Active && l.State != LeaseState.Pinned) continue;
+                count = count ?? new Dictionary<string, int>(StringComparer.Ordinal);
+                count.TryGetValue(l.WorkerId, out int n);
+                count[l.WorkerId] = n + 1;
+            }
+            if (count == null) return null;
+            string best = null;
+            int most = 0;
+            foreach (var w in _workers)
+            {
+                if (w.Status == WorkerStatus.Dead || !count.TryGetValue(w.WorkerId, out int n)) continue;
+                if (n > most || (n == most && string.CompareOrdinal(w.WorkerId, best) < 0)) { best = w.WorkerId; most = n; }
+            }
+            return best;
         }
 
         public void TouchContainer(string containerId)

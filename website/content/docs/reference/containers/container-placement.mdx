@@ -73,6 +73,14 @@ public float FrameApproachMargin;
 
 For a frame with [`FrameInterestMode.OwnRegions`](/docs/reference/containers/frame-interest-mode#ownregions): metres from its box within which a client in the space around it also looks into it ([`Container.FrameApproachMargin`](/docs/reference/containers/container#frameapproachmargin)). 0 is off.
 
+### AffinityGroup [#affinitygroup]
+
+```csharp
+public string AffinityGroup;
+```
+
+The affinity group the container is dealt in from the moment its lease row exists ([`ContainerHint.AffinityGroup`](/docs/reference/containers/container-hint#affinitygroup)), or empty for none. Read by the control plane when it creates the row ([`IControlPlane.EnsureRuntimeContainer`](/docs/reference/control-plane/i-control-plane#ensureruntimecontainer)): the row is born with the group in its hint and, when another container of the group already has an owner, leased to that owner rather than to the worker that asked, so a group that grows is never split, not even for a planning pass. Ignored for a row that exists already and for an inherited container. Not part of the row's placement afterwards: the group lives in the row's hint.
+
 ## Properties
 
 ### IsRoot [#isroot]

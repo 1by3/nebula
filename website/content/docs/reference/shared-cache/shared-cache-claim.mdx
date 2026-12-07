@@ -1,0 +1,66 @@
+---
+title: "SharedCacheClaim"
+description: "The answer to a claim on a shared-cache key: who is computing the data, and for how much longer the claim runs."
+---
+
+<div className="text-sm text-fd-muted-foreground">Struct in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public readonly struct SharedCacheClaim
+```
+
+The answer to a claim on a shared-cache key: who is computing the data, and for how much longer the claim runs. A claim is an in-flight marker, not a lock: it expires by itself ([`RemainingSeconds`](#remainingseconds)) unless its owner renews it, and it ends when the key is stored.
+
+## Constructors
+
+### SharedCacheClaim [#sharedcacheclaim]
+
+```csharp
+public SharedCacheClaim(SharedCacheClaimStatus status, string owner, float remainingSeconds);
+```
+
+## Fields
+
+### Status [#status]
+
+```csharp
+public readonly SharedCacheClaimStatus Status;
+```
+
+### Owner [#owner]
+
+```csharp
+public readonly string Owner;
+```
+
+Who holds the claim (a worker id), when [`Status`](#status) is [`SharedCacheClaimStatus.Granted`](/docs/reference/shared-cache/shared-cache-claim-status#granted) or [`SharedCacheClaimStatus.Held`](/docs/reference/shared-cache/shared-cache-claim-status#held).
+
+### RemainingSeconds [#remainingseconds]
+
+```csharp
+public readonly float RemainingSeconds;
+```
+
+Seconds until the claim expires unless its owner renews it.
+
+## Properties
+
+### Unsupported [#unsupported]
+
+```csharp
+public static SharedCacheClaim Unsupported { get; }
+```
+
+### Stored [#stored]
+
+```csharp
+public static SharedCacheClaim Stored { get; }
+```
+
+## Methods
+
+### ToString [#tostring]
+
+```csharp
+public override string ToString();
+```

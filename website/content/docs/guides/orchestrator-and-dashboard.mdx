@@ -179,7 +179,7 @@ The orchestrator measures how busy each worker is, but it cannot know what a con
 | Field | Effect |
 | --- | --- |
 | `CostMultiplier` | Scales what the planner treats the container as costing. `1` is "as measured"; `2` gives it twice the room. The correction for a container whose occupant count is a poor proxy for its tick time. |
-| `AffinityGroup` | Containers sharing a non-empty group are dealt as a single item, so they land on one worker. |
+| `AffinityGroup` | Containers sharing a non-empty group are dealt as a single item, so they land on one worker. The group stays with the worker that holds most of it: a container that joins the group, or one left on another worker, is moved to that worker, and the rest of the group stays where it is. The whole group moves only when the planner rebalances, or when its worker is gone. |
 | `SeamCost` | `0..1`. Where two neighbours both carry it, the planner is charged for cutting between them and prefers to cut elsewhere. |
 | `Dedicated` | Reserves a worker for this container before dealing the rest. A worker holding one is never chosen for retirement. |
 
@@ -199,6 +199,8 @@ worker.RequestRuntimeContainer(id, box, new ContainerHint { Dedicated = true });
 // Or at any time, for any container.
 orchestrator.SetContainerHint("cell_3_0_1", new ContainerHint { CostMultiplier = 2f, SeamCost = 0.5f });
 ```
+
+A runtime container that should join a group from its first moment can say so when it is asked for: set `ContainerPlacement.AffinityGroup` on the placement you pass to `RequestRuntimeContainer`, or `ChunkGridDefinition.AffinityGroup` for every chunk of a grid. The control plane creates the container's row with the group in its hint and, when the group already has a worker, leases the container to that worker instead of to the worker that asked. A hint set after the container is leased also works, but until the next planning pass the container stays on the worker that asked for it.
 
 The compact form used by the dashboard and the HTTP API is `x2,group=keep,seam=0.5,dedicated`; an empty string clears the runtime hint and lets the baked one stand again.
 

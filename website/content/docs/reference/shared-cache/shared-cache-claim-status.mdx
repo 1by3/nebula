@@ -1,0 +1,21 @@
+---
+title: "SharedCacheClaimStatus"
+description: "What a claim on a shared-cache key came to (NebulaSharedCache.ClaimAsync)."
+---
+
+<div className="text-sm text-fd-muted-foreground">Enum in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public enum SharedCacheClaimStatus
+```
+
+What a claim on a shared-cache key came to ([`NebulaSharedCache.ClaimAsync`](/docs/reference/shared-cache/nebula-shared-cache#claimasync)).
+
+## Members
+
+| Name | Value | Description |
+| --- | --- | --- |
+| <span id="unsupported"></span>`Unsupported` | `0` | The cache cannot coordinate work (no cache, a backend without claims, or a failed request): compute the data yourself. |
+| <span id="granted"></span>`Granted` | `1` | This process holds the claim: compute the data and store it ([`NebulaSharedCache.PutAsync`](/docs/reference/shared-cache/nebula-shared-cache#putasync), which ends the claim), or release it. |
+| <span id="held"></span>`Held` | `2` | Another process holds the claim and is computing the data: wait for it to be stored. |
+| <span id="stored"></span>`Stored` | `3` | The key is already stored: read it. |

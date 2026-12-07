@@ -624,7 +624,7 @@ namespace Nebula
             Request(id, placement, ContainerHint.Default, writeHint: false, instance: instance);
 
         /// <summary>A root placement from a box in this process's frame: the origin comes off in double.</summary>
-        private static ContainerPlacement RootPlacement(Bounds frameBounds, InstanceContainerInfo instance) =>
+        internal static ContainerPlacement RootPlacement(Bounds frameBounds, InstanceContainerInfo instance) =>
             ContainerPlacement.Root(ContainerRegistry.ToAbsolutePrecise(frameBounds.center, instance?.InstanceId ?? 0UL), frameBounds.size);
 
         /// <summary>
@@ -697,6 +697,14 @@ namespace Nebula
                 return;
             }
             if (ShouldWriteHint(writeHint, lease.HasHint, lease.Hint, hint)) ControlPlane.SetContainerHint(containerId, hint);
+            // A row that exists without the group the request names (another caller created it first): the group is added to
+            // its hint, and the planner then brings it to the group's owner (docs/cohesion-hints.md).
+            else if (NeedsGroup(lease, placement.AffinityGroup))
+            {
+                var grouped = lease.HasHint ? lease.Hint : ContainerHint.Default;
+                grouped.AffinityGroup = placement.AffinityGroup;
+                ControlPlane.SetContainerHint(containerId, grouped);
+            }
             // We still want it: say so now and then. When somebody else owns it, so the owner's idle clock does not
             // run out. When it is a scope's chunk, even one we own, so the scope's idle clock (the youngest lease row
             // of its live parts, docs/scope-lifecycle.md D4) does not either: the orchestrator judges a grid scope
@@ -705,6 +713,10 @@ namespace Nebula
             bool scoped = !string.IsNullOrEmpty(lease.Instance?.ScopeKey);
             if ((lease.WorkerId != WorkerId || scoped) && (ControlPlane.Now - lease.UpdatedAt).TotalSeconds >= RuntimeTouchSeconds) ControlPlane.TouchContainer(containerId);
         }
+
+        /// <summary>Whether a lease row lacks the affinity group a request names (none named: never). Pure.</summary>
+        internal static bool NeedsGroup(LeaseInfo lease, string group) =>
+            !string.IsNullOrEmpty(group) && lease != null && lease.State != LeaseState.Inherited && (!lease.HasHint || lease.Hint.Group != group);
 
         /// <summary>How often a worker re-stamps a runtime container it wants but does not own (see <see cref="RuntimeContainerIdleSeconds"/>).</summary>
         public const float RuntimeTouchSeconds = 15f;

@@ -11,6 +11,9 @@ namespace Nebula
     /// <list type="bullet">
     /// <item><c>GET /cache/{key}</c>: the object as <c>application/octet-stream</c> with its SHA-256 in <c>X-Nebula-Checksum</c>; 404 when there is none</item>
     /// <item><c>PUT /cache/{key}</c>: the object as the body, with its SHA-256 in <c>X-Nebula-Checksum</c>. 201 when it was stored, 200 when the key was already stored. 400 for a bad key, a missing or wrong checksum, or an empty body; 413 over the size limit</item>
+    /// <item><c>POST /cache/{key}?claim=&lt;owner&gt;&amp;seconds=&lt;s&gt;</c>: claim the key for a worker that is about to compute it, or renew its claim
+    /// (<see cref="SharedCacheClaims"/>); <c>seconds=0</c> releases it. Answers <c>{"state":"granted"|"held"|"stored","owner","remainingMs"}</c>. A
+    /// put of the key ends its claim.</item>
     /// </list>
     /// Requests carry the mesh token in <c>X-Nebula-Token</c> when the mesh has one. Unlike the persistence
     /// endpoints, a request is answered on the HTTP server's own thread and never waits for the orchestrator's main
@@ -32,6 +35,10 @@ namespace Nebula
         private readonly ISharedCacheStore _store;
         private readonly string _token;
         private readonly SharedCacheCounters _counters = new SharedCacheCounters();
+        private readonly SharedCacheClaims _claims = new SharedCacheClaims();
+
+        /// <summary>The claims workers hold on keys they are computing. The orchestrator drops a worker's when it declares the worker dead.</summary>
+        public SharedCacheClaims Claims => _claims;
         private int _inFlight;
         private double _nextSweep = -1;
         private int _sweeping;
@@ -76,8 +83,8 @@ namespace Nebula
             if (_token != null && req.Token != _token) { response = OrchestratorHttpServer.Response.Error(401, "missing or wrong mesh token"); return true; }
             string key = path.Substring(Prefix.Length + 1);
             if (!SharedCacheKey.TryValidate(key, out string invalid)) { response = OrchestratorHttpServer.Response.Error(400, invalid); return true; }
-            bool get = req.Method == "GET", put = req.Method == "PUT";
-            if (!get && !put) { response = OrchestratorHttpServer.Response.Error(405, "the cache answers GET and PUT"); return true; }
+            bool get = req.Method == "GET", put = req.Method == "PUT", claim = req.Method == "POST";
+            if (!get && !put && !claim) { response = OrchestratorHttpServer.Response.Error(405, "the cache answers GET, PUT and POST (claims)"); return true; }
             if (Interlocked.Increment(ref _inFlight) > MaxConcurrent)
             {
                 Interlocked.Decrement(ref _inFlight);
@@ -87,7 +94,7 @@ namespace Nebula
             var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                response = get ? Get(key, watch) : Put(key, req, watch);
+                response = get ? Get(key, watch) : put ? Put(key, req, watch) : Claim(key, req);
             }
             catch (Exception e)
             {
@@ -125,9 +132,29 @@ namespace Nebula
             if (!SharedCacheKey.SameChecksum(req.Checksum, actual))
                 return OrchestratorHttpServer.Response.Error(400, "the object does not match its " + ChecksumHeader + " header");
             bool stored = _store.Put(key, bytes, actual);
+            _claims.Completed(key);
             if (stored) _counters.Put(bytes.Length); else _counters.PutExisting();
             NebulaLog.Debugf($"shared cache: PUT {key}: {(stored ? "stored" : "already stored")}, {bytes.Length} bytes, {watch.ElapsedMilliseconds} ms");
             return OrchestratorHttpServer.Response.Json(stored ? 201 : 200, $"{{\"ok\":true,\"stored\":{(stored ? "true" : "false")}}}");
+        }
+
+        private OrchestratorHttpServer.Response Claim(string key, OrchestratorHttpServer.Request req)
+        {
+            string owner = req.GetQuery("claim");
+            if (string.IsNullOrEmpty(owner) || owner.Length > 200) return OrchestratorHttpServer.Response.Error(400, "a claim names its owner: ?claim=<worker id>&seconds=<s>");
+            if (!float.TryParse(req.GetQuery("seconds"), NumberStyles.Float, CultureInfo.InvariantCulture, out float seconds)) seconds = 0f;
+            var answer = _claims.TryClaim(key, owner, seconds, () => _store.TryGet(key, out _, out _));
+            if (seconds <= 0f) return OrchestratorHttpServer.Response.Json(200, "{\"ok\":true,\"state\":\"released\"}");
+            if (answer.Status == SharedCacheClaimStatus.Granted) NebulaLog.Debugf($"shared cache: CLAIM {key}: granted to {owner} for {seconds:0.#} s");
+            return OrchestratorHttpServer.Response.Json(200, SharedCacheClaims.ToJson(answer));
+        }
+
+        /// <summary>Drop every claim <paramref name="owner"/> (a worker id) holds; the orchestrator calls it when it declares the worker dead.</summary>
+        public int ReleaseClaimsOf(string owner)
+        {
+            int n = _claims.ReleaseAllOf(owner);
+            if (n > 0) NebulaLog.Info($"shared cache: dropped {n} claim(s) of {owner}; their waiters compute the work themselves");
+            return n;
         }
 
         /// <summary>

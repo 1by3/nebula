@@ -1,0 +1,77 @@
+---
+title: "SharedCacheClaims"
+description: "The claims on shared-cache keys one store has handed out: which process is computing which key, and until when."
+---
+
+<div className="text-sm text-fd-muted-foreground">Class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public sealed class SharedCacheClaims
+```
+
+The claims on shared-cache keys one store has handed out: which process is computing which key, and until when. Thread-safe; the orchestrator's [`SharedCacheHost`](/docs/reference/shared-cache/shared-cache-host) keeps one for the workers of a mesh, and a [`LocalSharedCacheClient`](/docs/reference/shared-cache/local-shared-cache-client) keeps one for its process. Claims live in memory only: an orchestrator that restarts forgets them, and a worker waiting on one then claims the key itself.
+
+## Constructors
+
+### SharedCacheClaims [#sharedcacheclaims]
+
+```csharp
+public SharedCacheClaims();
+public SharedCacheClaims(Func<long> nowMs);
+```
+
+Tests: a claim table on a clock of their own, in milliseconds.
+
+## Fields
+
+### MaxClaimSeconds [#maxclaimseconds]
+
+```csharp
+public const float MaxClaimSeconds = 600f;
+```
+
+The longest a claim may run before its owner renews it, in seconds. Longer requests are clamped.
+
+## Properties
+
+### Count [#count]
+
+```csharp
+public int Count { get; }
+```
+
+Claims that have not expired.
+
+## Methods
+
+### TryClaim [#tryclaim]
+
+```csharp
+public SharedCacheClaim TryClaim(string key, string owner, float seconds, Func<bool> stored = null);
+```
+
+Claim `key` for `owner` for `seconds` (clamped to [`MaxClaimSeconds`](#maxclaimseconds)): granted when nobody holds it, when the claim there has expired, or when `owner` already holds it (which renews it); otherwise the holder and its time left. `stored`, when given and true, answers [`SharedCacheClaimStatus.Stored`](/docs/reference/shared-cache/shared-cache-claim-status#stored) without claiming. Zero or fewer seconds releases `owner`'s claim instead ([`Release`](#release)).
+
+### Release [#release]
+
+```csharp
+public void Release(string key, string owner);
+```
+
+Drop `owner`'s claim on `key` (it gave up without storing). Another owner's claim is left alone.
+
+### Completed [#completed]
+
+```csharp
+public void Completed(string key);
+```
+
+The key was stored: whoever claimed it is done.
+
+### ReleaseAllOf [#releaseallof]
+
+```csharp
+public int ReleaseAllOf(string owner);
+```
+
+Drop every claim `owner` holds: the orchestrator calls this when it declares a worker dead, so a worker waiting on one of them claims the key at its next poll instead of waiting the claim out. Returns how many were dropped.

@@ -274,6 +274,14 @@ public uint CohesionGroup { get; }
 
 The cohesion group this entity belongs to, or 0 for none: the game's promise that every member is simulated by one worker and moves between workers as a unit ([`CohesionGroups`](/docs/reference/core/cohesion-groups), `docs/cohesion-hints.md`). Authored in the inspector or set at runtime with [`JoinCohesionGroup`](#joincohesiongroup); it travels with the entity in the spawn, ghost and handover messages, so every worker holding a copy knows it. The ids are the game's own - any non-zero number both sides of an interaction agree on.
 
+### ChunkOptOuts [#chunkoptouts]
+
+```csharp
+public IReadOnlyList<string> ChunkOptOuts { get; }
+```
+
+The grid keys this entity itself opted out of ([`SetChunkInterest`](#setchunkinterest)); empty while there are none.
+
 ### Container [#container]
 
 ```csharp
@@ -686,6 +694,37 @@ public void LeaveCohesionGroup();
 ```
 
 Leave the cohesion group this entity is in, if any. Nothing else about the entity changes.
+
+### SetChunkInterest [#setchunkinterest]
+
+```csharp
+public void SetChunkInterest(string gridKey, bool wanted);
+```
+
+Say whether this entity needs the chunks of one chunk grid around it right now. An entity that needs none of grid `gridKey` (a `Nebula.World.RuntimeGrid.GridKey`) leases none on its worker (`Nebula.World.RuntimeGridAllocator` does not count it as a pawn of that grid), and the client it belongs to is sent no window of that grid's chunks around it; it is filed where Nebula files any entity with no chunk under it. Everyone riding in a carrier this entity is, at any depth, follows it: set it on a ship and its crew lease nothing of that grid either. Setting it back to wanted leases the ring and lead again, nearest first and paced by `Nebula.World.RuntimeGridAllocator.RequestsPerTick`.
+
+The state is local to this process and does not replicate: the worker that has the entity's authority sets it for its leases, and the owning client sets it on its own copy (its pawn, or a carrier its pawn rides in) for the rows it is sent. Both usually apply the same rule to the same state, such as a vehicle's height over the ground.
+
+| Parameter | Description |
+| --- | --- |
+| `gridKey` | The grid's key: a scope's root grid is keyed by its scope key, a hosted grid by its own. |
+| `wanted` | False: this entity needs none of the grid's chunks now. True (the default state): it does. |
+
+### OptsOutOfChunks [#optsoutofchunks]
+
+```csharp
+public bool OptsOutOfChunks(string gridKey);
+```
+
+Whether this entity itself (not a carrier it rides in) said it needs no chunks of `gridKey`.
+
+### WantsChunksOf [#wantschunksof]
+
+```csharp
+public bool WantsChunksOf(string gridKey);
+```
+
+Whether this entity needs the chunks of grid `gridKey` around it: false when it, or any carrier it rides in, said it needs none ([`SetChunkInterest`](#setchunkinterest)).
 
 ### ToScope [#toscope]
 

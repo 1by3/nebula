@@ -157,7 +157,11 @@ namespace Nebula
             EnsureScene(container, container.Instance);
         }
 
-        /// <summary>The scope's physics scene, created the first time one of its containers is prepared, with the container moved into it.</summary>
+        /// <summary>
+        /// The scope's physics scene, created the first time one of its containers is prepared, with the container moved into it. A scene
+        /// that is being unloaded (its scope released, or play mode ending, when a dynamic container's children are evacuated as it goes)
+        /// takes nothing: the container is left where it is, as it is about to go too.
+        /// </summary>
         private static void EnsureScene(Container container, InstanceContainerInfo info)
         {
             if (!Scenes.TryGetValue(info.InstanceId, out var scene))
@@ -165,8 +169,22 @@ namespace Nebula
                 scene = SceneFor(info.InstanceId);
                 Scenes.Add(info.InstanceId, scene);
             }
+            if (!scene.IsValid() || !scene.isLoaded || Unloading.Contains(scene)) return;
+            try
+            {
+                SceneManager.MoveGameObjectToScene(RootFor(container), scene);
+            }
+            catch (ArgumentException)
+            {
+                // Unity is unloading it (leaving play mode) without our knowing: nothing to place into.
+            }
+        }
+
+        /// <summary>The container unparented (a scene holds only root objects), its world pose kept.</summary>
+        private static GameObject RootFor(Container container)
+        {
             container.transform.SetParent(null, true);
-            SceneManager.MoveGameObjectToScene(container.gameObject, scene);
+            return container.gameObject;
         }
 
         /// <summary>

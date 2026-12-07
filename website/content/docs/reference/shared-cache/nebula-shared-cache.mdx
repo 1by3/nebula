@@ -43,6 +43,14 @@ public static SharedCacheStats Stats { get; }
 
 The counters of this process's cache client; all zero when there is no cache.
 
+### CanClaim [#canclaim]
+
+```csharp
+public static bool CanClaim { get; }
+```
+
+Whether this process's cache can coordinate work between workers ([`ClaimAsync`](#claimasync)).
+
 ## Methods
 
 ### TryGetAsync [#trygetasync]
@@ -60,6 +68,40 @@ public static Task PutAsync(string key, byte[] bytes, CancellationToken ct = def
 ```
 
 Store `bytes` under `key` unless that key is already stored. The task completes when the object is stored, found to be stored already, or given up on; it never faults for a backend failure. Do not change `bytes` until the task completes. An empty object, one over [`NebulaConfig.SharedCacheMaxObjectBytes`](/docs/reference/core/nebula-config#sharedcachemaxobjectbytes), or an invalid key is logged and dropped.
+
+### ClaimAsync [#claimasync]
+
+```csharp
+public static Task<SharedCacheClaim> ClaimAsync(string key, float seconds = SharedWorkOptions.DefaultClaimSeconds, CancellationToken ct = default);
+```
+
+Say that this process is computing the data for `key`, so another worker that misses it waits for it ([`GetOrClaimAsync`](#getorclaimasync)) instead of computing it too. [`SharedCacheClaimStatus.Granted`](/docs/reference/shared-cache/shared-cache-claim-status#granted): compute it, then [`PutAsync`](#putasync) it (which ends the claim) or [`ReleaseAsync`](#releaseasync) the claim. [`SharedCacheClaimStatus.Held`](/docs/reference/shared-cache/shared-cache-claim-status#held): another worker is computing it. [`SharedCacheClaimStatus.Stored`](/docs/reference/shared-cache/shared-cache-claim-status#stored): read it. [`SharedCacheClaimStatus.Unsupported`](/docs/reference/shared-cache/shared-cache-claim-status#unsupported): compute it as on any miss. A claim runs `seconds` (clamped to [`SharedCacheClaims.MaxClaimSeconds`](/docs/reference/shared-cache/shared-cache-claims#maxclaimseconds)) unless renewed by claiming again, and the orchestrator drops every claim of a worker it declares dead. Safe from any thread; never throws for a backend failure.
+
+### ReleaseAsync [#releaseasync]
+
+```csharp
+public static Task ReleaseAsync(string key);
+```
+
+Give up this process's claim on `key` without storing anything (the work failed or was abandoned). Never throws.
+
+### GetOrClaimAsync [#getorclaimasync]
+
+```csharp
+public static Task<SharedWork> GetOrClaimAsync(string key, SharedWorkOptions options = default, CancellationToken ct = default);
+```
+
+Read `key`, and on a miss find out who computes it: this process (it holds the claim, [`SharedWork.HoldsClaim`](/docs/reference/shared-cache/shared-work#holdsclaim)), or another worker that is already computing it, in which case the task waits for that worker's result, asking every [`SharedWorkOptions.PollSeconds`](/docs/reference/shared-cache/shared-work-options#pollseconds) on the thread pool, and completes with the stored bytes. A waiter takes the claim over at once when the other worker's claim runs out or its worker is declared dead, and computes the data itself without a claim after [`SharedWorkOptions.MaxWaitSeconds`](/docs/reference/shared-cache/shared-work-options#maxwaitseconds). With no cache, or one that cannot coordinate, this is [`TryGetAsync`](#trygetasync) and a miss means compute. The task never blocks the calling thread, never faults for a backend failure, and completes on the thread pool.
+
+When [`SharedWork.MustCompute`](/docs/reference/shared-cache/shared-work#mustcompute) is true, compute the data and [`PutAsync`](#putasync) it; if the work fails, call [`ReleaseAsync`](#releaseasync) so the next waiter does not wait out the claim. For work that runs longer than its claim, use [`GetOrComputeAsync`](#getorcomputeasync), which renews the claim while the work runs.
+
+### GetOrComputeAsync [#getorcomputeasync]
+
+```csharp
+public static Task<byte[]> GetOrComputeAsync(string key, Func<CancellationToken, Task<byte[]>> compute, SharedWorkOptions options = default, CancellationToken ct = default);
+```
+
+[`GetOrClaimAsync`](#getorclaimasync), then, when this process must compute the data, `compute` on the thread pool with the claim renewed while it runs, its result stored ([`PutAsync`](#putasync), ending the claim) and returned. A compute that throws releases the claim and the exception reaches the caller. A compute that returns null stores nothing and releases the claim. Never blocks the calling thread.
 
 ### Install [#install]
 

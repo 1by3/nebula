@@ -74,6 +74,8 @@ namespace Nebula
             public readonly Dictionary<ulong, ushort> ViewSeq = new Dictionary<ulong, ushort>();
             /// <summary>Container rows this client has been sent, so ownership travels as a delta and not as the lease table.</summary>
             public readonly HashSet<string> KnownContainers = new HashSet<string>();
+            /// <summary>The chunk grids this client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>): no window of their rows is sent.</summary>
+            public readonly HashSet<string> ChunkOptOuts = new HashSet<string>(StringComparer.Ordinal);
             /// <summary>The portals and links this client has been sent, with the version of the record it holds (<c>docs/portals.md</c> D45).</summary>
             public readonly Dictionary<ulong, int> KnownPortals = new Dictionary<ulong, int>();
             public readonly Dictionary<ulong, int> KnownPortalLinks = new Dictionary<ulong, int>();
@@ -2102,6 +2104,7 @@ namespace Nebula
                 case MsgId.PortalWarm: OnPortalWarm(c, PortalWarmMsg.Read(r)); break;
                 case MsgId.ClientRequest: OnClientRequest(c, ClientRequestMsg.Read(r)); break;
                 case MsgId.ClientFocusHint: OnClientFocusHint(c, ClientFocusHintMsg.Read(r)); break;
+                case MsgId.ClientChunkInterest: OnClientChunkInterest(c, ClientChunkInterestMsg.Read(r)); break;
                 case MsgId.Goodbye: OnGoodbye(c); break;
                 case MsgId.Ping:
                 {

@@ -66,6 +66,8 @@ To profile your own game code, create a section with `NebulaProfiler.Section("na
 
 To read profile lines from a deployed worker, run `nebula logs --cloud w1 -n 300` and filter for `profile`.
 
+Nebula also names the parts of a frame that apply what the mesh sent with Unity Profiler markers (`NebulaMarkers`), in the Editor and development builds. They show in a Profiler capture, and a game can read them with a `ProfilerRecorder` to log where a slow frame went. On a client, `nebula.client.poll` is every message applied in a frame, and inside it `nebula.client.snapshot`, `vars`, `spawn`, `despawn` and `ownership`. A container ownership message (`nebula.client.ownership`) splits into `register` (runtime containers named for the first time), `prune` (those no longer named, their occupants moved), `retire` (replicas in pruned containers despawned), `leases` (lease rows applied and forgotten), `heldSpawns` (spawns that waited for a container this client didn't have yet, applied as it registers) and `handlers` (your `ContainerOwnershipChanged` handlers). Registering a runtime container, on any process, splits into `nebula.containers.place` (moved into its scope's physics scene, on a client), `relink` (its neighbours found) and `registered` (its held lease, your `RuntimeRegistered` handlers and its held children). A worker has `nebula.registry.syncRuntime`, `nebula.worker.registrationSync` and `nebula.persistence.restore`. The markers change no behaviour.
+
 ## Read the delivery path
 
 A low worker tick time does not mean players see smooth motion: a snapshot still has to cross the worker's transport, the gateway's loop, and the client's frame. Two more telemetry lines cover that path.

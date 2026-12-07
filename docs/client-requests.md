@@ -113,6 +113,7 @@ The gateway answers a request it dropped itself, directly. A request without `Wa
 `docs/compatibility-policy.md` D1: the window is N and N-1, and every change inside it must be additive (D3). This change adds three message ids (`ClientRequest` 54, `ClientRequestRouted` 55,
 `ClientRequestReply` 56) and changes no existing message. A client of 32 never sends 54 and is never sent 56, so it is sent exactly the bytes it was; nothing needs a negotiated-version gate. `ProtocolVersion` is 33 and
 `MinProtocolVersion` is 32, so clients of 31 and older are refused with `ProtocolUnsupported`. Gateway-to-worker and worker-to-worker links need protocol 33 exactly, as always.
+Protocol 34 (per-entity chunk interest) moved the window to 33..34; 33, the first protocol with client requests, is now its minimum, so every client a gateway admits can send them.
 
 Per `docs/protocol-versions.md` step 3 a fresh handshake fixture is recorded for the bump: `protocol-33-handshake.json`.
 
@@ -133,7 +134,7 @@ Per `docs/protocol-versions.md` step 3 a fresh handshake fixture is recorded for
 
 | Test | Tier | Proves |
 |---|---|---|
-| `ClientRequestRuleTests` | A, pure | bucket; admission order and the cost of a refused request; per-client vs shared per-entity limits; sweep; routing decision; tracker settles once; wire forms; window 32..33 |
+| `ClientRequestRuleTests` | A, pure | bucket; admission order and the cost of a refused request; per-client vs shared per-entity limits; sweep; routing decision; tracker settles once; wire forms; window 33..34 |
 | `ConformanceClientRequestGatewayTests` | A, real gateway, two fake workers, real clients over UDP | a request for an entity on the *other* worker than the sender's pawn reaches it alone, stamped (client, identity, pawn, position), and the reply reaches the client; unknown, oversize, out-of-interest and rate-limited requests are dropped with their reasons and the client is told; a request follows an entity across a handover; protocol 31 joins, 30 is refused |
 | `ConformanceClientRequestWorkerTests` | B, two real `NebulaWorker`s on `ConformanceMesh` | the handler gets the stamp; a request at a ghost is forwarded and applied once at the owner with the reply returning through the gateway; a ServerRpc hash, a bad argument list, oversize, a throwing handler, an unknown entity and the hop limit are each rejected without running a method; the client send path and a legacy sink |
 

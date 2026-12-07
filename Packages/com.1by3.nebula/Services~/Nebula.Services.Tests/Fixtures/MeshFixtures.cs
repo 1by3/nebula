@@ -1611,6 +1611,17 @@ public sealed class FakeClient : IDisposable
         Transport.Send(_peer, Delivery.ReliableOrdered, w.ToSegment());
     }
 
+    /// <summary>
+    /// Tell the gateway which chunk grids this client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>, protocol 34), as a
+    /// client does when the set changes; no keys clears it.
+    /// </summary>
+    public void SendChunkInterest(params string[] optedOut)
+    {
+        var w = new NetworkWriter();
+        new ClientChunkInterestMsg { OptedOut = new List<string>(optedOut) }.Write(w);
+        Transport.Send(_peer, Delivery.ReliableOrdered, w.ToSegment());
+    }
+
     /// <summary>The row id a container reference needs, for the kinds a client registers from rows (runtime containers).</summary>
     private static string? RowIdOf(ContainerRef container) =>
         container.Index == ContainerRef.RuntimeIndex ? ContainerRegistry.RuntimeContainerId(container.NetId) : ContainerRegistry.Resolve(container)?.ContainerId;

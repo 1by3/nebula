@@ -103,6 +103,12 @@ namespace Nebula
 
         public SharedCacheStats Stats => _counters.Snapshot();
 
+        /// <summary>
+        /// Who this process claims keys as (<see cref="ISharedCacheClaims"/>): the bootstrap sets it to the worker's id, so the orchestrator can drop
+        /// a dead worker's claims; until then an id made for this process.
+        /// </summary>
+        public string ClaimOwner { get; set; } = "p-" + Environment.MachineName + "-" + Process.GetCurrentProcess().Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+
         protected SharedCacheClientBase(int maxObjectBytes, int maxConcurrent)
         {
             MaxObjectBytes = maxObjectBytes > 0 ? maxObjectBytes : SharedCacheKey.DefaultMaxObjectBytes;
@@ -244,9 +250,33 @@ namespace Nebula
     /// <see cref="ISharedCacheClient"/> over a store in this process: a folder under the project or the persistent data
     /// path, or the store an orchestrator in the same process hosts.
     /// </summary>
-    public sealed class LocalSharedCacheClient : SharedCacheClientBase
+    public sealed class LocalSharedCacheClient : SharedCacheClientBase, ISharedCacheClaims
     {
         private readonly ISharedCacheStore _store;
+        private readonly SharedCacheClaims _claims = new SharedCacheClaims();
+
+        /// <summary>The claims this process has handed out on its own store.</summary>
+        public SharedCacheClaims Claims => _claims;
+
+        public Task<SharedCacheClaim> ClaimAsync(string key, float seconds, CancellationToken ct = default)
+        {
+            if (!SharedCacheKey.TryValidate(key, out _) || ct.IsCancellationRequested) return Task.FromResult(SharedCacheClaim.Unsupported);
+            return Task.Run(() =>
+            {
+                try { return _claims.TryClaim(key, ClaimOwner, seconds, () => _store.TryGet(key, out _, out _)); }
+                catch (Exception e)
+                {
+                    NebulaLog.Warn($"shared cache: claim {key}: failed: {e.GetBaseException().Message}");
+                    return SharedCacheClaim.Unsupported;
+                }
+            });
+        }
+
+        public Task ReleaseAsync(string key)
+        {
+            _claims.Release(key, ClaimOwner);
+            return Task.CompletedTask;
+        }
 
         public LocalSharedCacheClient(ISharedCacheStore store, int maxObjectBytes = SharedCacheKey.DefaultMaxObjectBytes, int maxConcurrent = DefaultMaxConcurrent)
             : base(maxObjectBytes, maxConcurrent)
@@ -265,7 +295,9 @@ namespace Nebula
         protected override Task<bool> PutCoreAsync(string key, byte[] bytes, string checksum, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            return Task.FromResult(_store.Put(key, bytes, checksum));
+            bool written = _store.Put(key, bytes, checksum);
+            _claims.Completed(key);
+            return Task.FromResult(written);
         }
     }
 
@@ -275,8 +307,11 @@ namespace Nebula
     /// that <see cref="RemotePersistenceStore"/> uses. The body is the raw object. Both ends check it against the
     /// SHA-256 in the <c>X-Nebula-Checksum</c> header, and a mismatch is a miss on a read and a refused write.
     /// </summary>
-    public sealed class RemoteSharedCacheClient : SharedCacheClientBase
+    public sealed class RemoteSharedCacheClient : SharedCacheClientBase, ISharedCacheClaims
     {
+        /// <summary>Seconds a claim request may take before it counts as unsupported (claims are small; the work they save is not).</summary>
+        public const float ClaimTimeoutSeconds = 5f;
+        private volatile bool _claimsUnsupported;
         private readonly string _baseUrl;
         private readonly string _token;
         private readonly HttpClient _http;
@@ -332,6 +367,45 @@ namespace Nebula
                 }
             }
         }
+
+        /// <summary><c>POST /cache/{key}?claim=&lt;owner&gt;&amp;seconds=&lt;s&gt;</c> on the orchestrator; seconds 0 releases.</summary>
+        private async Task<SharedCacheClaim> PostClaimAsync(string key, float seconds, CancellationToken ct)
+        {
+            if (_claimsUnsupported || _baseUrl.Length == 0 || !SharedCacheKey.TryValidate(key, out _)) return SharedCacheClaim.Unsupported;
+            string url = _baseUrl + SharedCacheHost.Prefix + "/" + key + "?claim=" + Uri.EscapeDataString(ClaimOwner ?? "")
+                + "&seconds=" + seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                using (var request = NebulaHttp.Request(HttpMethod.Post, url, _token))
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(ClaimTimeoutSeconds));
+                    using (var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false))
+                    {
+                        int status = (int)response.StatusCode;
+                        // An orchestrator that predates claims answers 405 (GET and PUT only): every miss is computed, as before.
+                        if (status == 405 || status == 404)
+                        {
+                            if (!_claimsUnsupported) NebulaLog.Info("shared cache: the orchestrator does not coordinate work (no claims); a miss is computed here");
+                            _claimsUnsupported = true;
+                            return SharedCacheClaim.Unsupported;
+                        }
+                        if (!response.IsSuccessStatusCode) return SharedCacheClaim.Unsupported;
+                        return SharedCacheClaims.FromJson(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                    }
+                }
+            }
+            catch (Exception e) when (!(e is OutOfMemoryException))
+            {
+                if (!ct.IsCancellationRequested) NebulaLog.Info($"shared cache: claim {key}: {(e is OperationCanceledException ? "timed out" : e.GetBaseException().Message)}; computed here");
+                return SharedCacheClaim.Unsupported;
+            }
+        }
+
+        public Task<SharedCacheClaim> ClaimAsync(string key, float seconds, CancellationToken ct = default) =>
+            seconds > 0f ? Task.Run(() => PostClaimAsync(key, seconds, ct)) : Task.FromResult(SharedCacheClaim.Unsupported);
+
+        public Task ReleaseAsync(string key) => Task.Run(() => PostClaimAsync(key, 0f, CancellationToken.None));
 
         public override void Dispose()
         {

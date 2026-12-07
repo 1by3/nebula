@@ -81,8 +81,8 @@ for the document's first `"containers"` key, so no block written before it may c
 the policy as `AssignmentInput.Cohesion`. `CostBalancedAssignmentPolicy` folds the containers of every binding —
 affinity groups from the hints and cohesion groups from the telemetry — into one item with a union-find, so a
 container named by both ends up in one item with everything either of them names. From there the existing
-machinery applies unchanged: summed cost, the lowest member's Morton key, "owned" only when every member is on one
-worker, and one entry in the change list per container.
+machinery applies unchanged: summed cost, the lowest member's Morton key, and one entry in the change list per container.
+An item is owned by the live worker holding most of its cost (D11).
 
 A group whose members are all in one container binds nothing: it is already on one worker.
 
@@ -125,6 +125,28 @@ cost units, which have no per-worker budget to be a fraction of.
 `holds` (container, worker, seconds left), `groups` (id, members, containers, workers, and whether it is on more
 than one worker right now) and `unsplittable` (the D9 rows). The Cohesion card renders them and hides itself when
 there is nothing to say.
+
+**D11. A group grows on its owner; a member arriving never re-places it.** Until this decision an item counted as
+owned only when every member sat on one worker, so the first chunk of a growing group that was leased anywhere else (a
+worker leases a runtime container to itself when it asks for it, and the group's hint reached the row a moment later)
+made the whole item an orphan, and the orphan rule placed the whole group again, often on the other worker. A planet
+whose surface was one group was handed between two workers every few seconds while a ship flew over it. Two changes,
+one at each end:
+
+- *At lease time.* A request can name the group (`ContainerPlacement.AffinityGroup`, written into the
+  `EnsureRuntimeContainer` op as `group` only when set; `ChunkGridDefinition.AffinityGroup` makes an allocator name it
+  on every chunk). `LocalControlPlane.EnsureRuntimeContainer` creates the row with the group in its hint and, when the
+  group has an owner (`GroupOwner`: the registered, not dead worker with most active or pinned rows of the group), leases
+  it to that owner in the same change, whoever asked. The worker that asked hands its pawn over when it enters the
+  chunk, as for any chunk another worker leases. A request that names no group is written and applied exactly as
+  before; an orchestrator that predates the argument ignores it.
+- *In the planner.* An item is owned by the live worker holding most of its cost (then most members, then the lower
+  id). A member unowned or elsewhere marks it `Split`, and after the deal `Reunite` moves just those members to the owner
+  unless the pass moved the item; a held member stays. An item none of whose members has a live owner is placed afresh,
+  whole, as before. A group's members already on the destination are not listed when the item moves.
+
+Groups therefore move whole and only when the planner rebalances, when their owner is gone, or on request; containers
+in no group are leased and dealt as before.
 
 ## 2. What this does not do
 

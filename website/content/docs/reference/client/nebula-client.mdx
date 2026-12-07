@@ -415,6 +415,14 @@ public bool IsLeaving { get; }
 
 True from [`Leave`](#leave) until the gateway has confirmed the goodbye or the timeout has passed; see [`LeaveFinished`](#leavefinished).
 
+### ChunkOptOuts [#chunkoptouts]
+
+```csharp
+public IReadOnlyList<string> ChunkOptOuts { get; }
+```
+
+The chunk grids this client's pawn needs no chunks of now: its own [`NetworkIdentity.SetChunkInterest`](/docs/reference/core/network-identity#setchunkinterest) and that of every carrier it rides in. Empty when it has no pawn.
+
 ### PortalQueries [#portalqueries]
 
 ```csharp

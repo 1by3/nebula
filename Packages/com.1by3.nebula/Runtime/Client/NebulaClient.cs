@@ -1018,7 +1018,9 @@ namespace Nebula
             if (_transport == null) return; // not initialised (a stray component), or torn down
             // Messages are applied to the simulated pose: the correction offset the last frame drew comes off first.
             RemoveDrawnOffsets();
-            _transport.Poll(HandleTransportEvent);
+            NebulaMarkers.ClientPoll.Begin();
+            try { _transport.Poll(HandleTransportEvent); }
+            finally { NebulaMarkers.ClientPoll.End(); }
             // Corrections replayed back to back held the pawn's frame at its simulation pose (NEB-445); it is drawn now.
             PhysicsFrames.ReleaseSimulationPose();
             // Corrections queued for the next fixed step (NEB-445) that no fixed step will take: replayed here, as before.
@@ -1066,6 +1068,7 @@ namespace Nebula
                 new ClientFocusHintMsg { X = ax, Y = ay, Z = az, Generation = _focusHintGeneration }.Write(_writer);
                 _transport.Send(_gatewayPeer, Delivery.Sequenced, _writer.ToSegment());
             }
+            SyncChunkInterest();
 
             if (Time.unscaledTime >= _nextPing)
             {
@@ -1105,6 +1108,7 @@ namespace Nebula
             else _renderOffset += (desiredOffset - _renderOffset) * Math.Min(1.0, RenderOffsetRatePerSecond * Time.unscaledDeltaTime);
             _renderTick = now + _renderOffset;
             NetworkTime.RenderTick = _renderTick;
+            NebulaMarkers.ClientRemoteTick.Begin();
             foreach (var e in _entities.Values)
             {
                 // A replica whose object is gone without a despawn (destroyed by game code, or with a parent) has
@@ -1114,16 +1118,19 @@ namespace Nebula
                 // An entity whose state arrives further apart than the render delay is drawn behind by its own gap.
                 e.RemoteTick(_renderTick - e.UpdateGap.Advance(RenderDelayTicks, Config.SlowUpdateMaxDelayTicks, Time.unscaledDeltaTime));
             }
+            NebulaMarkers.ClientRemoteTick.End();
             if (_destroyedScratch.Count > 0) DropDestroyed();
             TrackCarrier();
             FollowLocalScope();
             // Physics frames: sample their motion and put every frame root at its frame's world pose, now that the
             // carriers were interpolated, so everything that runs after this (cameras) sees one world (D11, D14).
+            NebulaMarkers.ClientFrames.Begin();
             PhysicsFrames.UpdateStates(NetworkTime.Tick, Time.deltaTime);
             PhysicsFrames.SyncAllContent();
             PhysicsFrames.ContentAnchor = ActiveContentAnchor;
             PhysicsFrames.InstallDrawHooks();
             PhysicsFrames.PoseForRender();
+            NebulaMarkers.ClientFrames.End();
             // Last, so cameras and renderers later in the frame see the drawn pose (docs: prediction, correction smoothing).
             ApplyDrawnOffsets(Time.unscaledDeltaTime);
         }
@@ -1257,6 +1264,7 @@ namespace Nebula
             // Each step holds its frame at its simulation pose for the next (NEB-445): moving a frame moves every
             // collider in it, so the frame moves there once and back once, whatever the number of steps. It goes back
             // before Update (PhysicsFrames.HoldThroughFixedSteps), or after this FixedUpdate with that off.
+            using var predictMarker = NebulaMarkers.ClientPredict.Auto();
             try
             {
                 // Corrections received since the last fixed step, replayed in this step's hold, before the step: where
@@ -1769,14 +1777,14 @@ namespace Nebula
                     ApplyContainerOwnership(ContainerOwnershipMsg.Read(r));
                     break;
                 }
-                case MsgId.EntitySpawn: OnEntitySpawn(EntitySpawnMsg.Read(r)); break;
-                case MsgId.EntityDespawn: OnEntityDespawn(EntityDespawnMsg.Read(r)); break;
-                case MsgId.EntityVars: _varsPacketsIn++; OnEntityVars(EntityVarsMsg.Read(r)); break;
-                case MsgId.EntityMaps: OnEntityMaps(EntityMapsMsg.Read(r)); break;
+                case MsgId.EntitySpawn: using (NebulaMarkers.ClientSpawn.Auto()) OnEntitySpawn(EntitySpawnMsg.Read(r)); break;
+                case MsgId.EntityDespawn: using (NebulaMarkers.ClientDespawn.Auto()) OnEntityDespawn(EntityDespawnMsg.Read(r)); break;
+                case MsgId.EntityVars: _varsPacketsIn++; using (NebulaMarkers.ClientVars.Auto()) OnEntityVars(EntityVarsMsg.Read(r)); break;
+                case MsgId.EntityMaps: using (NebulaMarkers.ClientVars.Auto()) OnEntityMaps(EntityMapsMsg.Read(r)); break;
                 case MsgId.EntityRpc: _rpcPacketsIn++; OnEntityRpc(EntityRpcMsg.Read(r)); break;
-                case MsgId.WorldState: _statePacketsIn++; OnWorldState(r); break;
-                case MsgId.EntityState: OnEntityState(EntitySyncMsg.Read(r)); break;
-                case MsgId.OwnerState: OnOwnerState(OwnerStateMsg.Read(r)); break;
+                case MsgId.WorldState: _statePacketsIn++; using (NebulaMarkers.ClientSnapshot.Auto()) OnWorldState(r); break;
+                case MsgId.EntityState: using (NebulaMarkers.ClientSnapshot.Auto()) OnEntityState(EntitySyncMsg.Read(r)); break;
+                case MsgId.OwnerState: using (NebulaMarkers.ClientSnapshot.Auto()) OnOwnerState(OwnerStateMsg.Read(r)); break;
                 case MsgId.FarEntities: OnFarEntities(r); break;
                 case MsgId.FarPoses: OnFarPoses(r); break;
                 case MsgId.ClientRequestReply: OnClientRequestReply(ClientRequestReplyMsg.Read(r)); break;
@@ -1784,6 +1792,47 @@ namespace Nebula
                 case MsgId.PortalLinks: OnPortalLinks(PortalLinksMsg.Read(r)); break;
                 default: NebulaLog.Warn($"client got unexpected {id}"); break;
             }
+        }
+
+        private readonly List<string> _chunkOptOutsSent = new List<string>();
+        private readonly List<string> _chunkOptOutsNow = new List<string>();
+
+        /// <summary>
+        /// The chunk grids this client's pawn needs no chunks of now: its own <see cref="NetworkIdentity.SetChunkInterest"/> and that of every
+        /// carrier it rides in. Empty when it has no pawn.
+        /// </summary>
+        public IReadOnlyList<string> ChunkOptOuts => _chunkOptOutsNow;
+
+        /// <summary>
+        /// Tell the gateway, when it changed, which chunk grids this client's pawn (or a carrier it rides in) needs no chunks of
+        /// (<see cref="ClientChunkInterestMsg"/>), so it sends no window of their rows. A new connection starts from none, and is told
+        /// again. A few list comparisons a frame; nothing is sent while nothing changes.
+        /// </summary>
+        private void SyncChunkInterest()
+        {
+            _chunkOptOutsNow.Clear();
+            if (ConnectionState != State.InGame)
+            {
+                _chunkOptOutsSent.Clear();
+                return;
+            }
+            var e = LocalPlayer;
+            for (int hops = 0; hops < 32 && e != null; hops++)
+            {
+                var own = e.ChunkOptOuts;
+                for (int i = 0; i < own.Count; i++) if (!_chunkOptOutsNow.Contains(own[i])) _chunkOptOutsNow.Add(own[i]);
+                var c = e.Container;
+                while (c != null && !c.IsDynamic) c = c.Parent;
+                e = c != null ? c.Carrier : null;
+            }
+            bool same = _chunkOptOutsNow.Count == _chunkOptOutsSent.Count;
+            for (int i = 0; same && i < _chunkOptOutsNow.Count; i++) same = _chunkOptOutsSent.Contains(_chunkOptOutsNow[i]);
+            if (same) return;
+            _chunkOptOutsSent.Clear();
+            _chunkOptOutsSent.AddRange(_chunkOptOutsNow);
+            _writer.Reset();
+            new ClientChunkInterestMsg { OptedOut = _chunkOptOutsSent }.Write(_writer);
+            _transport.Send(_gatewayPeer, Delivery.ReliableOrdered, _writer.ToSegment());
         }
 
         /// <summary>
@@ -1799,6 +1848,7 @@ namespace Nebula
         /// </summary>
         internal void ApplyContainerOwnership(in ContainerOwnershipUpdate update)
         {
+            using var marker = NebulaMarkers.ClientOwnership.Auto();
             var entries = update.Upserts;
             // Runtime containers come and go with their lease rows: register the ones that carry a box, forget the rest.
             _runtimeKeep.Clear();
@@ -1811,17 +1861,20 @@ namespace Nebula
                     foreach (var id in update.Removes)
                         if (ContainerRegistry.TryParseRuntimeId(id, out ulong retired)) _runtimeKeep.Remove(retired);
             }
-            if (entries != null) foreach (var e in entries)
+            using (NebulaMarkers.ClientOwnershipRegister.Auto())
             {
-                if (!e.HasBounds || !ContainerRegistry.TryParseRuntimeId(e.ContainerId, out ulong runtimeId)) continue;
-                _runtimeKeep.Add(runtimeId);
-                if (ContainerRegistry.GetRuntime(runtimeId) == null)
+                if (entries != null) foreach (var e in entries)
                 {
-                    // An instance this client's pawn will enter from the scope it stands in shares that scope's frame
-                    // here, so the two are drawn where they are relative to each other through a doorway, both ways, and
-                    // the crossing does not move the pawn in Unity (docs/scope-frames.md D11). Otherwise it is pinned.
-                    ShareInstanceFrame(e.Instance);
-                    ContainerRegistry.RegisterRuntime(runtimeId, e.PlacementOrRoot, e.Instance);
+                    if (!e.HasBounds || !ContainerRegistry.TryParseRuntimeId(e.ContainerId, out ulong runtimeId)) continue;
+                    _runtimeKeep.Add(runtimeId);
+                    if (ContainerRegistry.GetRuntime(runtimeId) == null)
+                    {
+                        // An instance this client's pawn will enter from the scope it stands in shares that scope's frame
+                        // here, so the two are drawn where they are relative to each other through a doorway, both ways, and
+                        // the crossing does not move the pawn in Unity (docs/scope-frames.md D11). Otherwise it is pinned.
+                        ShareInstanceFrame(e.Instance);
+                        ContainerRegistry.RegisterRuntime(runtimeId, e.PlacementOrRoot, e.Instance);
+                    }
                 }
             }
 
@@ -1838,28 +1891,38 @@ namespace Nebula
                 if (container != null && container.IsRuntime && !_runtimeKeep.Contains(container.RuntimeId))
                     _retiredRuntimeEntities.Add(pair.Key);
             }
-            ContainerRegistry.PruneRuntime(_runtimeKeep);
-            foreach (var netId in _retiredRuntimeEntities)
-                if (_entities.TryGetValue(netId, out var entity))
-                    OnEntityDespawn(new EntityDespawnMsg { NetId = netId, Epoch = entity.Epoch });
+            using (NebulaMarkers.ClientOwnershipPrune.Auto())
+                ContainerRegistry.PruneRuntime(_runtimeKeep);
+            using (NebulaMarkers.ClientOwnershipRetire.Auto())
+            {
+                foreach (var netId in _retiredRuntimeEntities)
+                    if (_entities.TryGetValue(netId, out var entity))
+                        OnEntityDespawn(new EntityDespawnMsg { NetId = netId, Epoch = entity.Epoch });
+            }
             _retiredRuntimeEntities.Clear();
 
             _seenLeases.Clear();
-            if (entries != null) foreach (var e in entries)
+            using (NebulaMarkers.ClientOwnershipLeases.Auto())
             {
-                ContainerRegistry.ApplyLease(e.ContainerId, e.WorkerId, e.WorkerIndex, e.Epoch, e.State);
-                _seenLeases.Add(e.ContainerId);
+                if (entries != null) foreach (var e in entries)
+                {
+                    ContainerRegistry.ApplyLease(e.ContainerId, e.WorkerId, e.WorkerIndex, e.Epoch, e.State);
+                    _seenLeases.Add(e.ContainerId);
+                }
+                if (update.Full)
+                {
+                    foreach (var c in ContainerRegistry.Dynamic) if (!_seenLeases.Contains(c.ContainerId)) ContainerRegistry.ForgetLease(c.ContainerId);
+                }
+                else if (update.Removes != null)
+                {
+                    foreach (var id in update.Removes) ContainerRegistry.ForgetLease(id);
+                }
             }
-            if (update.Full)
+            using (NebulaMarkers.ClientOwnershipHandlers.Auto())
             {
-                foreach (var c in ContainerRegistry.Dynamic) if (!_seenLeases.Contains(c.ContainerId)) ContainerRegistry.ForgetLease(c.ContainerId);
+                ContainerRegistry.NotifyLeasesChanged();
+                ContainerOwnershipChanged?.Invoke();
             }
-            else if (update.Removes != null)
-            {
-                foreach (var id in update.Removes) ContainerRegistry.ForgetLease(id);
-            }
-            ContainerRegistry.NotifyLeasesChanged();
-            ContainerOwnershipChanged?.Invoke();
         }
 
         // ---------------------------------------------------------------------------------------- entities
@@ -2144,6 +2207,7 @@ namespace Nebula
             var key = container.Ref;
             if (!_pendingByCarrier.TryGetValue(key, out var list)) return;
             _pendingByCarrier.Remove(key);
+            using var marker = NebulaMarkers.ClientHeldSpawns.Auto();
             foreach (var msg in list) OnEntitySpawn(msg);
         }
 

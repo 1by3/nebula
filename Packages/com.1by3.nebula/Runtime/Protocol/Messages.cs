@@ -207,6 +207,11 @@ namespace Nebula
         /// for a reply. The gateway sends the same message itself when it drops the request.
         /// </summary>
         ClientRequestReply = 56,
+        /// <summary>
+        /// Client -> gateway: the chunk grids the client's pawn needs no chunks of now (<see cref="ClientChunkInterestMsg"/>, protocol 34). It only
+        /// withholds rows from the client that sends it, and a client that never opts out of a grid never sends it.
+        /// </summary>
+        ClientChunkInterest = 57,
     }
 
     public enum PeerRole : byte
@@ -261,12 +266,15 @@ namespace Nebula
     public struct HelloMsg
     {
         /// <summary>The wire protocol version used by this build.</summary>
-        public const ushort ProtocolVersion = 33;
+        public const ushort ProtocolVersion = 34;
         /// <summary>
-        /// The oldest client protocol the gateway accepts: 32, one behind (the window is N and N-1, docs/compatibility-policy.md D1).
+        /// The oldest client protocol the gateway accepts: 33, one behind (the window is N and N-1, docs/compatibility-policy.md D1).
+        /// Protocol 34 (per-entity chunk interest, <see cref="NetworkIdentity.SetChunkInterest"/>) is additive: one new client-to-gateway
+        /// message (<see cref="MsgId.ClientChunkInterest"/>) and nothing that exists changes. A client of 33 never sends it, and a gateway
+        /// sends nothing new to any client, so a client of 33 is sent exactly the bytes it was. Clients of 32 and older are refused.
         /// Protocol 33 (client requests, <c>[ClientRequestRpc]</c>) is additive: three new messages (<see cref="MsgId.ClientRequest"/>,
         /// <see cref="MsgId.ClientRequestRouted"/>, <see cref="MsgId.ClientRequestReply"/>) and nothing that exists changes. A client of 32 never
-        /// sends a request and is never sent a reply, so it is sent exactly the bytes it was. Clients of 31 and older are refused.
+        /// sends a request and is never sent a reply, so it is sent exactly the bytes it was. Clients of 31 and older were refused.
         /// Protocol 32 (far classes, <c>docs/interest-management.md</c> D110 to D112) is additive: a far entry gains optional
         /// class, slot, age and hand-over fields behind new flag bits, and a new message (<see cref="MsgId.FarPoses"/>) carries
         /// compact far updates; a gateway writes neither to a client of 31 (<see cref="FarClassesVersion"/>), which is sent the
@@ -291,11 +299,13 @@ namespace Nebula
         /// drives something (<see cref="MsgId.DriveInput"/>). Gateway-to-worker and worker-to-worker connections require
         /// <see cref="ProtocolVersion"/> exactly.
         /// </summary>
-        public const ushort MinProtocolVersion = 32;
+        public const ushort MinProtocolVersion = 33;
         /// <summary>The first protocol whose clients are sent far classes, slots, ages, hand-overs and <see cref="MsgId.FarPoses"/>.</summary>
         public const ushort FarClassesVersion = 32;
         /// <summary>The first protocol with client requests (<see cref="MsgId.ClientRequest"/>, <c>[ClientRequestRpc]</c>). Nothing is gated on it: a client of 32 never sends one, and is sent no reply.</summary>
         public const ushort ClientRequestVersion = 33;
+        /// <summary>The first protocol with per-entity chunk interest (<see cref="MsgId.ClientChunkInterest"/>). Nothing is gated on it: a client of 33 never sends one, and nothing is sent back.</summary>
+        public const ushort ChunkInterestVersion = 34;
         /// <summary>The first protocol whose clients are sent <see cref="OwnerStateMsg.DroppedFrom"/> and <see cref="OwnerStateMsg.DroppedTo"/> (NEB-484).</summary>
         public const ushort DroppedTicksVersion = 31;
         /// <summary>The first protocol whose clients are sent <see cref="EntityStateEntry"/> extensions (<see cref="TransformFieldsExt"/>).</summary>
@@ -493,6 +503,40 @@ namespace Nebula
         }
 
         public static KickedMsg Read(NetworkReader r) => new KickedMsg { Code = r.ReadUShort(), Reason = r.ReadString() ?? "" };
+    }
+
+    /// <summary>
+    /// Client -> gateway (<see cref="MsgId.ClientChunkInterest"/>), reliable ordered, sent only when it changes: the chunk grids this
+    /// client's pawn (or a carrier it rides in) needs no chunks of now (<see cref="NetworkIdentity.SetChunkInterest"/>). The gateway sends
+    /// it no window of those grids' chunks around its foci until the set changes again; the rows its entities stand in are sent as always.
+    /// It can only withhold rows from the client that sends it. Protocol 34, additive (<see cref="HelloMsg.ChunkInterestVersion"/>): a client
+    /// of 33 never sends it, and a client that never opts out never sends it either.
+    /// </summary>
+    public struct ClientChunkInterestMsg
+    {
+        /// <summary>The grid keys (<see cref="Nebula.World.RuntimeGrid.GridKey"/>) the client's pawn needs no chunks of; empty for none.</summary>
+        public List<string> OptedOut;
+
+        /// <summary>The most grid keys one message carries; a longer list is cut there.</summary>
+        public const int MaxGrids = 64;
+
+        /// <summary>Write the message, its id first.</summary>
+        public void Write(NetworkWriter w)
+        {
+            w.WriteByte((byte)MsgId.ClientChunkInterest);
+            int n = OptedOut != null ? Math.Min(OptedOut.Count, MaxGrids) : 0;
+            w.WriteByte((byte)n);
+            for (int i = 0; i < n; i++) w.WriteString(OptedOut[i] ?? "");
+        }
+
+        /// <summary>Read the message's body, its id already read. At most <see cref="MaxGrids"/> keys are read.</summary>
+        public static ClientChunkInterestMsg Read(NetworkReader r)
+        {
+            int n = Math.Min((int)r.ReadByte(), MaxGrids);
+            var list = new List<string>(n);
+            for (int i = 0; i < n; i++) list.Add(r.ReadString());
+            return new ClientChunkInterestMsg { OptedOut = list };
+        }
     }
 
     /// <summary>

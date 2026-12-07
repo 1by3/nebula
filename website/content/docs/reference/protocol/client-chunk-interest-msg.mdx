@@ -1,0 +1,48 @@
+---
+title: "ClientChunkInterestMsg"
+description: "Client -> gateway (MsgId.ClientChunkInterest), reliable ordered, sent only when it changes: the chunk grids this client's pawn (or a carrier it rides in) needs no chunks of now (NetworkIdentity.SetChunkInterest)."
+---
+
+<div className="text-sm text-fd-muted-foreground">Struct in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Protocol/Messages.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Protocol/Messages.cs)</div>
+
+```csharp
+public struct ClientChunkInterestMsg
+```
+
+Client -\> gateway ([`MsgId.ClientChunkInterest`](/docs/reference/protocol/msg-id#clientchunkinterest)), reliable ordered, sent only when it changes: the chunk grids this client's pawn (or a carrier it rides in) needs no chunks of now ([`NetworkIdentity.SetChunkInterest`](/docs/reference/core/network-identity#setchunkinterest)). The gateway sends it no window of those grids' chunks around its foci until the set changes again; the rows its entities stand in are sent as always. It can only withhold rows from the client that sends it. Protocol 34, additive ([`HelloMsg.ChunkInterestVersion`](/docs/reference/protocol/hello-msg#chunkinterestversion)): a client of 33 never sends it, and a client that never opts out never sends it either.
+
+## Fields
+
+### OptedOut [#optedout]
+
+```csharp
+public List<string> OptedOut;
+```
+
+The grid keys (`Nebula.World.RuntimeGrid.GridKey`) the client's pawn needs no chunks of; empty for none.
+
+### MaxGrids [#maxgrids]
+
+```csharp
+public const int MaxGrids = 64;
+```
+
+The most grid keys one message carries; a longer list is cut there.
+
+## Methods
+
+### Write [#write]
+
+```csharp
+public void Write(NetworkWriter w);
+```
+
+Write the message, its id first.
+
+### Read [#read]
+
+```csharp
+public static ClientChunkInterestMsg Read(NetworkReader r);
+```
+
+Read the message's body, its id already read. At most [`MaxGrids`](#maxgrids) keys are read.

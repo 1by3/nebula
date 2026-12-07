@@ -123,6 +123,50 @@ namespace Nebula.Tests
         }
 
         [Test]
+        public void RequestsPerTickRoundTripsAndIsLeftOutWhenUnset()
+        {
+            var plain = new ChunkGridDefinition { CellSize = new Vector3(64f, 512f, 64f), Planar = true, Ring = 2 };
+            StringAssert.DoesNotContain("requests", plain.ToJson(), "a scope row written before it existed reads back unchanged");
+            var paced = new ChunkGridDefinition { CellSize = new Vector3(64f, 512f, 64f), Planar = true, RequestsPerTick = 6 };
+            Assert.AreEqual(6, ChunkGridDefinition.FromJson(paced.ToJson()).RequestsPerTick);
+            Assert.IsNotNull(new ChunkGridDefinition { RequestsPerTick = -1 }.Validate());
+        }
+
+        [Test]
+        public void MaxLeadSpeedRoundTripsAndIsLeftOutWhenUnset()
+        {
+            var plain = new ChunkGridDefinition { CellSize = new Vector3(64f, 512f, 64f), Planar = true, LeadSeconds = 2f };
+            StringAssert.DoesNotContain("maxLeadSpeed", plain.ToJson());
+            var fast = new ChunkGridDefinition { CellSize = new Vector3(64f, 512f, 64f), Planar = true, LeadSeconds = 2f, MaxLeadSpeed = 8000f };
+            Assert.AreEqual(8000f, ChunkGridDefinition.FromJson(fast.ToJson()).MaxLeadSpeed);
+            Assert.IsNotNull(new ChunkGridDefinition { MaxLeadSpeed = -1f }.Validate());
+        }
+
+        [Test]
+        public void AClientsChunkInterestRoundTrips()
+        {
+            var w = new NetworkWriter();
+            new ClientChunkInterestMsg { OptedOut = new List<string> { "planet/terra", "" } }.Write(w);
+            var r = new NetworkReader(w.ToSegment());
+            Assert.AreEqual((byte)MsgId.ClientChunkInterest, r.ReadByte());
+            CollectionAssert.AreEqual(new[] { "planet/terra", "" }, ClientChunkInterestMsg.Read(r).OptedOut);
+            w.Reset();
+            new ClientChunkInterestMsg().Write(w);
+            r = new NetworkReader(w.ToSegment());
+            r.ReadByte();
+            Assert.AreEqual(0, ClientChunkInterestMsg.Read(r).OptedOut.Count, "none is an empty list");
+        }
+
+        [Test]
+        public void EveryMessageIdIsUsedOnce()
+        {
+            // A C# enum takes two names with one value without a word; on the wire they would be one message.
+            var ids = new HashSet<byte>();
+            foreach (MsgId id in System.Enum.GetValues(typeof(MsgId))) ids.Add((byte)id);
+            Assert.AreEqual(System.Enum.GetNames(typeof(MsgId)).Length, ids.Count, "two names of MsgId share an id");
+        }
+
+        [Test]
         public void TheSettingRowCarriesTheScopeTheHostAndTheGrid()
         {
             var definition = Ground;
@@ -361,6 +405,51 @@ namespace Nebula.Tests
                 Assert.AreEqual(Scope, row.Instance.ScopeKey);
                 Assert.AreEqual(ChunkKeys.HostedPartId(GridKey, new Vector3Int(1, 0, -1)), row.Instance.PartId);
                 Assert.AreEqual(f.Mesh[0].Id, row.WorkerId, "assigned to the worker that asked");
+            }
+        }
+
+        [Test]
+        public void APawnThatNeedsNoChunksOfTheGridLeasesNoneUntilItWantsThemAgain()
+        {
+            using (var f = new Fixture(0f, 0f))
+            {
+                f.PawnAt(new Vector3(300f, 1f, -10f));
+                f.Pawn.SetChunkInterest(GridKey, false);
+                Assert.IsFalse(f.Pawn.WantsChunksOf(GridKey));
+                Assert.IsTrue(f.Pawn.WantsChunksOf("another/grid"), "only the grid it named");
+                f.Tick(0f);
+                Assert.AreEqual(0, f.Wanted().Count, "nothing wanted for it");
+                Assert.IsNull(f.Plane.FindLease(f.Grid.ContainerIdOf(new Vector3Int(1, 0, -1))), "and nothing leased");
+                f.Pawn.SetChunkInterest(GridKey, true);
+                f.Tick(1f);
+                Assert.AreEqual(9, f.Wanted().Count, "the ring again once it wants them");
+                Assert.IsNotNull(f.Plane.FindLease(f.Grid.ContainerIdOf(new Vector3Int(1, 0, -1))));
+            }
+        }
+
+        [Test]
+        public void RequestsPerTickAsksForTheNearestFirstAndTheRestOnLaterTicks()
+        {
+            using (var f = new Fixture(0f, 0f))
+            {
+                f.Allocator.RequestsPerTick = 4;
+                f.PawnAt(new Vector3(300f, 1f, -10f)); // cell (1, 0, -1)
+                f.Tick(0f);
+                Assert.AreEqual(9, f.Wanted().Count, "all nine stay wanted, so none retires");
+                int Leased()
+                {
+                    int n = 0;
+                    foreach (var c in f.Wanted()) if (f.Plane.FindLease(f.Grid.ContainerIdOf(c)) != null) n++;
+                    return n;
+                }
+                Assert.AreEqual(4, Leased(), "four asked for on the first tick");
+                Assert.AreEqual(5, f.Allocator.DeferredRequests);
+                Assert.IsNotNull(f.Plane.FindLease(f.Grid.ContainerIdOf(new Vector3Int(1, 0, -1))), "the pawn's own cell among them");
+                f.Tick(1f);
+                Assert.AreEqual(8, Leased(), "four more on the next, the first four touched whatever the budget");
+                f.Tick(2f);
+                Assert.AreEqual(9, Leased());
+                Assert.AreEqual(0, f.Allocator.DeferredRequests);
             }
         }
 

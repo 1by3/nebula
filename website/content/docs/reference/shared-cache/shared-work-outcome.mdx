@@ -1,0 +1,23 @@
+---
+title: "SharedWorkOutcome"
+description: "How a NebulaSharedCache.GetOrClaimAsync came out."
+---
+
+<div className="text-sm text-fd-muted-foreground">Enum in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public enum SharedWorkOutcome
+```
+
+How a [`NebulaSharedCache.GetOrClaimAsync`](/docs/reference/shared-cache/nebula-shared-cache#getorclaimasync) came out.
+
+## Members
+
+| Name | Value | Description |
+| --- | --- | --- |
+| <span id="hit"></span>`Hit` | `0` | The key was stored when asked: [`SharedWork.Bytes`](/docs/reference/shared-cache/shared-work#bytes) holds it. |
+| <span id="hitafterwait"></span>`HitAfterWait` | `1` | Another process was computing it; this one waited, and [`SharedWork.Bytes`](/docs/reference/shared-cache/shared-work#bytes) holds what it stored. |
+| <span id="claimed"></span>`Claimed` | `2` | Nobody was computing it: this process holds the claim and computes it. |
+| <span id="tookover"></span>`TookOver` | `3` | Another process was computing it and its claim ran out, or its worker was declared dead, before it stored anything: this process took the claim over and computes it. |
+| <span id="timedout"></span>`TimedOut` | `4` | Another process was still computing it after [`SharedWorkOptions.MaxWaitSeconds`](/docs/reference/shared-cache/shared-work-options#maxwaitseconds): this process computes it too, without a claim. |
+| <span id="uncoordinated"></span>`Uncoordinated` | `5` | The cache cannot coordinate (none, a backend without claims, a failed request) or the call was cancelled: compute it, as on any miss. |

@@ -352,10 +352,28 @@ NebulaChunkedWorld.ActivateHostedGrid(worker.ControlPlane, planet.Carried, "plan
 - Its chunks belong to the scope the planet is in. Entities in them are in that scope, and the scope's lifecycle checkpoints and retires them with the rest of the scope.
 - A chunk's container ID depends only on the grid key and the chunk coordinate, so persisted entities come back in the same chunk after a restart. Activate the grid again with the planet's new container after the planet is restored; a chunk can only exist once the planet's container does.
 - `LeadSeconds` leases a band of chunks along each player's path, so a ship at 300 m/s finds its next chunks leased before it reaches them without a much wider ring all round.
+- A move faster than `MaxLeadSpeed` (2,000 m/s unless the definition sets it) between two policy ticks reads as a jump, such as a teleport, and leads nothing. Raise it for a grid that vehicles cross faster than that.
+- Set `AffinityGroup` to keep the whole grid on one worker, for example a planet's surface that its carrier's worker must hold. Every chunk is leased in that group: the first goes to the worker that asked for it, and each one after that goes to the worker that holds most of the group, whichever worker asked. A worker with a player who needs the next chunk gets the chunk on the group's worker, and the player is handed over to it, so the group is never split while it grows. The planner then moves the grid only as a whole. See [Keep a set of containers on one worker](/docs/guides/orchestrator-and-dashboard#balancing-hints).
 - A planar grid keeps the planet frame's floating origin level: workers shift it across, never up or down.
 - `grid.Frame.OriginOffset` converts between the planet's coordinates and simulation space. A client draws the planet where it is, so convert a planet point for rendering with `planet.Carried.Frame.ToParent`.
 
 For a grid whose cells are not boxes in a row, such as the six faces of a cube-sphere, implement `IChunkGridGeometry` and return it from `NebulaChunkedWorld.HostedGeometry` on every process. Nebula then asks it which cell a point is in, each cell's box, and each cell's neighbours. A player leases chunks only within `Reach` of the box of the cell below them, so a ship flying high inside a sphere's bounding cube leases no ground until it comes down.
+
+### Say when an entity needs no chunks
+
+`Reach` is a fixed distance. When your game knows better, for example that a ship flying fast and high has no use for ground it can't touch, tell Nebula per entity:
+
+```csharp
+// On the worker that simulates the ship, and on the client of a player aboard it:
+ship.Identity.SetChunkInterest("planet/terra", wanted: false);
+// ...and back when it comes down:
+ship.Identity.SetChunkInterest("planet/terra", wanted: true);
+```
+
+- While an entity, or any carrier it rides in, needs no chunks of a grid, the worker's allocator leases none for it. Its crew follow the ship, so set it on the carrier.
+- The entity stays filed where Nebula files any entity with no chunk under it, and the chunks it already holds retire as usual.
+- On the client, the gateway sends no window of that grid's chunks around the player until it is wanted again. Only the rows of that client are affected. The state is local to each process and does not replicate, so set it on the worker and on the client from the same rule.
+- When it is wanted again, the allocator asks for the ring and lead nearest first. Set `RequestsPerTick` on the grid's definition to pace that burst: the allocator asks for that many new chunks per policy tick (four ticks a second), and the rest follow on later ticks.
 
 ## Put a portal in a framed container
 

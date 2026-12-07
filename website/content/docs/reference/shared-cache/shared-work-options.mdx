@@ -1,0 +1,62 @@
+---
+title: "SharedWorkOptions"
+description: "How NebulaSharedCache.GetOrClaimAsync waits on another process's work."
+---
+
+<div className="text-sm text-fd-muted-foreground">Struct in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public struct SharedWorkOptions
+```
+
+How [`NebulaSharedCache.GetOrClaimAsync`](/docs/reference/shared-cache/nebula-shared-cache#getorclaimasync) waits on another process's work. Zero (the default) for any field takes its default.
+
+## Fields
+
+### DefaultClaimSeconds [#defaultclaimseconds]
+
+```csharp
+public const float DefaultClaimSeconds = 30f;
+```
+
+Default [`ClaimSeconds`](#claimseconds): 30 s.
+
+### DefaultMaxWaitSeconds [#defaultmaxwaitseconds]
+
+```csharp
+public const float DefaultMaxWaitSeconds = 60f;
+```
+
+Default [`MaxWaitSeconds`](#maxwaitseconds): 60 s.
+
+### DefaultPollSeconds [#defaultpollseconds]
+
+```csharp
+public const float DefaultPollSeconds = 0.25f;
+```
+
+Default [`PollSeconds`](#pollseconds): 0.25 s.
+
+### ClaimSeconds [#claimseconds]
+
+```csharp
+public float ClaimSeconds;
+```
+
+How long a claim this process takes runs before it expires unless renewed: at least as long as the work usually takes.
+
+### MaxWaitSeconds [#maxwaitseconds]
+
+```csharp
+public float MaxWaitSeconds;
+```
+
+The longest this process waits on another's claim before it computes the data itself anyway.
+
+### PollSeconds [#pollseconds]
+
+```csharp
+public float PollSeconds;
+```
+
+How often a waiter asks whether the data is stored, or the claim gone.

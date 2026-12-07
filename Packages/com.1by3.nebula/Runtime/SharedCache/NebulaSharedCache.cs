@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -63,6 +64,61 @@ namespace Nebula
         {
             var client = _client;
             return client != null ? client.PutAsync(key, bytes, ct) : Task.CompletedTask;
+        }
+
+        /// <summary>Whether this process's cache can coordinate work between workers (<see cref="ClaimAsync"/>).</summary>
+        public static bool CanClaim => _client is ISharedCacheClaims;
+
+        /// <summary>
+        /// Say that this process is computing the data for <paramref name="key"/>, so another worker that misses it waits for it
+        /// (<see cref="GetOrClaimAsync"/>) instead of computing it too. <see cref="SharedCacheClaimStatus.Granted"/>: compute it, then
+        /// <see cref="PutAsync"/> it (which ends the claim) or <see cref="ReleaseAsync"/> the claim. <see cref="SharedCacheClaimStatus.Held"/>: another
+        /// worker is computing it. <see cref="SharedCacheClaimStatus.Stored"/>: read it. <see cref="SharedCacheClaimStatus.Unsupported"/>: compute it as on
+        /// any miss. A claim runs <paramref name="seconds"/> (clamped to <see cref="SharedCacheClaims.MaxClaimSeconds"/>) unless renewed by claiming
+        /// again, and the orchestrator drops every claim of a worker it declares dead. Safe from any thread; never throws for a backend failure.
+        /// </summary>
+        public static Task<SharedCacheClaim> ClaimAsync(string key, float seconds = SharedWorkOptions.DefaultClaimSeconds, CancellationToken ct = default)
+        {
+            return _client is ISharedCacheClaims claims ? claims.ClaimAsync(key, seconds, ct) : Task.FromResult(SharedCacheClaim.Unsupported);
+        }
+
+        /// <summary>Give up this process's claim on <paramref name="key"/> without storing anything (the work failed or was abandoned). Never throws.</summary>
+        public static Task ReleaseAsync(string key)
+        {
+            return _client is ISharedCacheClaims claims ? claims.ReleaseAsync(key) : Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Read <paramref name="key"/>, and on a miss find out who computes it: this process (it holds the claim, <see cref="SharedWork.HoldsClaim"/>),
+        /// or another worker that is already computing it, in which case the task waits for that worker's result, asking every
+        /// <see cref="SharedWorkOptions.PollSeconds"/> on the thread pool, and completes with the stored bytes. A waiter takes the claim over at once
+        /// when the other worker's claim runs out or its worker is declared dead, and computes the data itself without a claim after
+        /// <see cref="SharedWorkOptions.MaxWaitSeconds"/>. With no cache, or one that cannot coordinate, this is <see cref="TryGetAsync"/> and a miss
+        /// means compute. The task never blocks the calling thread, never faults for a backend failure, and completes on the thread pool.
+        /// <para>
+        /// When <see cref="SharedWork.MustCompute"/> is true, compute the data and <see cref="PutAsync"/> it; if the work fails, call
+        /// <see cref="ReleaseAsync"/> so the next waiter does not wait out the claim. For work that runs longer than its claim, use
+        /// <see cref="GetOrComputeAsync"/>, which renews the claim while the work runs.
+        /// </para>
+        /// </summary>
+        public static Task<SharedWork> GetOrClaimAsync(string key, SharedWorkOptions options = default, CancellationToken ct = default)
+        {
+            var client = _client;
+            if (client == null) return Task.FromResult(new SharedWork(SharedWorkOutcome.Uncoordinated, null, 0f, ""));
+            return SharedWorkRunner.GetOrClaimAsync(client, key, options, ct);
+        }
+
+        /// <summary>
+        /// <see cref="GetOrClaimAsync"/>, then, when this process must compute the data, <paramref name="compute"/> on the thread pool with the claim
+        /// renewed while it runs, its result stored (<see cref="PutAsync"/>, ending the claim) and returned. A compute that throws releases the claim
+        /// and the exception reaches the caller. A compute that returns null stores nothing and releases the claim. Never blocks the calling thread.
+        /// </summary>
+        public static Task<byte[]> GetOrComputeAsync(string key, Func<CancellationToken, Task<byte[]>> compute, SharedWorkOptions options = default, CancellationToken ct = default)
+        {
+            if (compute == null) throw new ArgumentNullException(nameof(compute));
+            var client = _client;
+            if (client == null) return Task.Run(() => compute(ct), ct);
+            return SharedWorkRunner.GetOrComputeAsync(client, key, compute, options, ct);
         }
 
         /// <summary>

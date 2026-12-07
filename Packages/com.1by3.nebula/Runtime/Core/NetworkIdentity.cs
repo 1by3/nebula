@@ -610,6 +610,67 @@ namespace Nebula
 
         /// <summary>Leave the cohesion group this entity is in, if any. Nothing else about the entity changes.</summary>
         public void LeaveCohesionGroup() => JoinCohesionGroup(0);
+
+        /// <summary>The grid keys this entity said it needs no chunks of (<see cref="SetChunkInterest"/>); null while there are none.</summary>
+        private List<string> _chunkOptOuts;
+
+        /// <summary>
+        /// Say whether this entity needs the chunks of one chunk grid around it right now.
+        /// An entity that needs none of grid <paramref name="gridKey"/> (a <see cref="Nebula.World.RuntimeGrid.GridKey"/>)
+        /// leases none on its worker (<see cref="Nebula.World.RuntimeGridAllocator"/> does not count it as a pawn of that
+        /// grid), and the client it belongs to is sent no window of that grid's chunks around it; it is filed where Nebula
+        /// files any entity with no chunk under it. Everyone riding in a carrier this entity is, at any depth, follows it:
+        /// set it on a ship and its crew lease nothing of that grid either. Setting it back to wanted leases the ring and
+        /// lead again, nearest first and paced by <see cref="Nebula.World.RuntimeGridAllocator.RequestsPerTick"/>.
+        /// <para>
+        /// The state is local to this process and does not replicate: the worker that has the entity's authority sets it for
+        /// its leases, and the owning client sets it on its own copy (its pawn, or a carrier its pawn rides in) for the rows
+        /// it is sent. Both usually apply the same rule to the same state, such as a vehicle's height over the ground.
+        /// </para>
+        /// </summary>
+        /// <param name="gridKey">The grid's key: a scope's root grid is keyed by its scope key, a hosted grid by its own.</param>
+        /// <param name="wanted">False: this entity needs none of the grid's chunks now. True (the default state): it does.</param>
+        public void SetChunkInterest(string gridKey, bool wanted)
+        {
+            if (gridKey == null) return;
+            if (wanted)
+            {
+                if (_chunkOptOuts == null || !_chunkOptOuts.Remove(gridKey)) return;
+                if (_chunkOptOuts.Count == 0) _chunkOptOuts = null;
+            }
+            else
+            {
+                if (_chunkOptOuts == null) _chunkOptOuts = new List<string>(1);
+                else if (_chunkOptOuts.Contains(gridKey)) return;
+                _chunkOptOuts.Add(gridKey);
+            }
+        }
+
+        /// <summary>Whether this entity itself (not a carrier it rides in) said it needs no chunks of <paramref name="gridKey"/>.</summary>
+        public bool OptsOutOfChunks(string gridKey) => _chunkOptOuts != null && gridKey != null && _chunkOptOuts.Contains(gridKey);
+
+        /// <summary>
+        /// Whether this entity needs the chunks of grid <paramref name="gridKey"/> around it: false when it, or any carrier it
+        /// rides in, said it needs none (<see cref="SetChunkInterest"/>).
+        /// </summary>
+        public bool WantsChunksOf(string gridKey)
+        {
+            if (gridKey == null) return true;
+            var e = this;
+            // A carrier chain is a few links deep; the bound only guards a malformed cycle.
+            for (int hops = 0; hops < 32 && e != null; hops++)
+            {
+                if (e.OptsOutOfChunks(gridKey)) return false;
+                var c = e.Container;
+                while (c != null && !c.IsDynamic) c = c.Parent;
+                e = c != null ? c.Carrier : null;
+            }
+            return true;
+        }
+
+        /// <summary>The grid keys this entity itself opted out of (<see cref="SetChunkInterest"/>); empty while there are none.</summary>
+        public IReadOnlyList<string> ChunkOptOuts => (IReadOnlyList<string>)_chunkOptOuts ?? System.Array.Empty<string>();
+
         public Container Container { get; internal set; }
         /// <summary>
         /// The entity is fixed to <see cref="Container"/> (<see cref="FrameAttachment"/>): its authority's tick does not
@@ -1886,6 +1947,16 @@ namespace Nebula
 
         /// <summary>A refused carrier cycle was already reported for this entity (cleared by the next placement that succeeds).</summary>
         private bool _carrierCycleWarned;
+        /// <summary>
+        /// This object moved into <paramref name="scene"/>, a root object. A scene Unity is unloading (leaving play mode, or a
+        /// scope's physics scene released) takes nothing: the object stays where it is, as it is about to go too.
+        /// </summary>
+        private void MoveToScene(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded) return;
+            try { SceneManager.MoveGameObjectToScene(gameObject, scene); }
+            catch (ArgumentException) { } // "Destination scene is being unloaded": Unity says so only by throwing
+        }
 
         /// <summary>
         /// Move the entity into <paramref name="container"/>. A dynamic container this entity carries, directly or
@@ -1971,7 +2042,7 @@ namespace Nebula
                 if (root != null && gameObject.scene != root.gameObject.scene)
                 {
                     transform.SetParent(null, true);
-                    SceneManager.MoveGameObjectToScene(gameObject, root.gameObject.scene);
+                    MoveToScene(root.gameObject.scene);
                 }
                 if (root != null) transform.SetParent(root, true);
                 else if (previous != null && (previous.IsDynamic || previous.IsRuntime || fromSpace != null))
@@ -1979,7 +2050,7 @@ namespace Nebula
                     // Out of a departing carrier, a retiring runtime box or a frame's scene, whose objects are about to go.
                     transform.SetParent(null, true);
                     var home = fromSpace != null ? fromSpace.gameObject.scene : default;
-                    if (home.IsValid() && gameObject.scene != home) SceneManager.MoveGameObjectToScene(gameObject, home);
+                    if (home.IsValid() && gameObject.scene != home) MoveToScene(home);
                 }
                 if (convert) SetFramePose(toSpace, position, rotation);
             }

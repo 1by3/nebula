@@ -1,0 +1,40 @@
+---
+title: "ISharedCacheClaims"
+description: "A shared-cache client that can coordinate work between processes (NebulaSharedCache.ClaimAsync)."
+---
+
+<div className="text-sm text-fd-muted-foreground">Interface in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public interface ISharedCacheClaims
+```
+
+A shared-cache client that can coordinate work between processes ([`NebulaSharedCache.ClaimAsync`](/docs/reference/shared-cache/nebula-shared-cache#claimasync)). Both of Nebula's clients implement it; a client of your own may, and without it every caller computes on a miss, as before claims existed.
+
+## Properties
+
+### ClaimOwner [#claimowner]
+
+```csharp
+string ClaimOwner { get; }
+```
+
+Who this process claims as: its worker id once the worker has one, else an id made for the process.
+
+## Methods
+
+### ClaimAsync [#claimasync]
+
+```csharp
+Task<SharedCacheClaim> ClaimAsync(string key, float seconds, CancellationToken ct = default);
+```
+
+Claim, or renew this process's claim on, `key` for `seconds`. Never throws; a failure is [`SharedCacheClaimStatus.Unsupported`](/docs/reference/shared-cache/shared-cache-claim-status#unsupported).
+
+### ReleaseAsync [#releaseasync]
+
+```csharp
+Task ReleaseAsync(string key);
+```
+
+Give up this process's claim on `key` without storing anything. Never throws.

@@ -213,6 +213,8 @@ namespace Nebula
             {
                 Worker = gameObject.AddComponent<NebulaWorker>();
                 Worker.Initialize(Config, ControlPlane, PersistenceStore);
+                // Claims on shared-cache keys are held in the worker's name, so the orchestrator can drop them when it declares the worker dead.
+                if (_sharedCacheClient is SharedCacheClientBase cacheClient && !string.IsNullOrEmpty(Worker.WorkerId)) cacheClient.ClaimOwner = Worker.WorkerId;
             }
             if ((Roles & NebulaRoles.Client) != 0)
             {

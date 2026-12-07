@@ -1,0 +1,190 @@
+---
+title: "NebulaMarkers"
+description: "Unity Profiler markers around the parts of a client's and a worker's frame that apply what the mesh sent: they name those stretches in a capture, and a game can read them with a ProfilerRecorder (development builds and the Editor; a rele..."
+---
+
+<div className="text-sm text-fd-muted-foreground">Static class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Debug/NebulaMarkers.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Debug/NebulaMarkers.cs)</div>
+
+```csharp
+public static class NebulaMarkers
+```
+
+Unity Profiler markers around the parts of a client's and a worker's frame that apply what the mesh sent: they name those stretches in a capture, and a game can read them with a `ProfilerRecorder` (development builds and the Editor; a release build compiles them to nothing). Markers only: they change no behaviour.
+
+## Fields
+
+### ClientPoll [#clientpoll]
+
+```csharp
+public static readonly ProfilerMarker ClientPoll = new ProfilerMarker("nebula.client.poll");
+```
+
+The client's transport poll: every message that arrived this frame, applied.
+
+### ClientSnapshot [#clientsnapshot]
+
+```csharp
+public static readonly ProfilerMarker ClientSnapshot = new ProfilerMarker("nebula.client.snapshot");
+```
+
+World, entity and owner state applied from snapshots.
+
+### ClientVars [#clientvars]
+
+```csharp
+public static readonly ProfilerMarker ClientVars = new ProfilerMarker("nebula.client.vars");
+```
+
+Variable and map updates applied to replicas.
+
+### ClientSpawn [#clientspawn]
+
+```csharp
+public static readonly ProfilerMarker ClientSpawn = new ProfilerMarker("nebula.client.spawn");
+```
+
+Entity spawns applied: replicas created.
+
+### ClientDespawn [#clientdespawn]
+
+```csharp
+public static readonly ProfilerMarker ClientDespawn = new ProfilerMarker("nebula.client.despawn");
+```
+
+Entity despawns applied: replicas destroyed.
+
+### ClientOwnership [#clientownership]
+
+```csharp
+public static readonly ProfilerMarker ClientOwnership = new ProfilerMarker("nebula.client.ownership");
+```
+
+A container ownership message: runtime containers registered and pruned, retired replicas despawned, leases applied.
+
+### ClientOwnershipHandlers [#clientownershiphandlers]
+
+```csharp
+public static readonly ProfilerMarker ClientOwnershipHandlers = new ProfilerMarker("nebula.client.ownership.handlers");
+```
+
+The client's handlers of a lease change (`ContainerOwnershipChanged`), inside [`ClientOwnership`](#clientownership).
+
+### ClientOwnershipRegister [#clientownershipregister]
+
+```csharp
+public static readonly ProfilerMarker ClientOwnershipRegister = new ProfilerMarker("nebula.client.ownership.register");
+```
+
+Runtime containers named for the first time registered (their boxes and instance frames), inside [`ClientOwnership`](#clientownership).
+
+### ClientHeldSpawns [#clientheldspawns]
+
+```csharp
+public static readonly ProfilerMarker ClientHeldSpawns = new ProfilerMarker("nebula.client.ownership.heldSpawns");
+```
+
+Spawns held for a container this client didn't have yet, applied as it registers (inside [`ClientOwnershipRegister`](#clientownershipregister) when a lease row brings it).
+
+### ClientOwnershipPrune [#clientownershipprune]
+
+```csharp
+public static readonly ProfilerMarker ClientOwnershipPrune = new ProfilerMarker("nebula.client.ownership.prune");
+```
+
+Runtime containers no longer named pruned, their occupants moved to a neighbouring box, inside [`ClientOwnership`](#clientownership).
+
+### ClientOwnershipRetire [#clientownershipretire]
+
+```csharp
+public static readonly ProfilerMarker ClientOwnershipRetire = new ProfilerMarker("nebula.client.ownership.retire");
+```
+
+Replicas in pruned runtime containers despawned, inside [`ClientOwnership`](#clientownership).
+
+### ClientOwnershipLeases [#clientownershipleases]
+
+```csharp
+public static readonly ProfilerMarker ClientOwnershipLeases = new ProfilerMarker("nebula.client.ownership.leases");
+```
+
+Lease rows applied and forgotten, inside [`ClientOwnership`](#clientownership).
+
+### ClientRemoteTick [#clientremotetick]
+
+```csharp
+public static readonly ProfilerMarker ClientRemoteTick = new ProfilerMarker("nebula.client.remoteTick");
+```
+
+Every replica interpolated to the render tick.
+
+### ClientFrames [#clientframes]
+
+```csharp
+public static readonly ProfilerMarker ClientFrames = new ProfilerMarker("nebula.client.frames");
+```
+
+Physics frames updated and posed for rendering.
+
+### ClientPredict [#clientpredict]
+
+```csharp
+public static readonly ProfilerMarker ClientPredict = new ProfilerMarker("nebula.client.predict");
+```
+
+The fixed step's prediction of the local pawn and what it drives.
+
+### Replay [#replay]
+
+```csharp
+public static readonly ProfilerMarker Replay = new ProfilerMarker("nebula.predict.replay");
+```
+
+A prediction correction replayed: the ticks after the server's re-run from its state.
+
+### ContainerPlace [#containerplace]
+
+```csharp
+public static readonly ProfilerMarker ContainerPlace = new ProfilerMarker("nebula.containers.place");
+```
+
+A runtime container being registered: moved into its scope's physics scene (a client; the scene made the first time).
+
+### ContainerRelink [#containerrelink]
+
+```csharp
+public static readonly ProfilerMarker ContainerRelink = new ProfilerMarker("nebula.containers.relink");
+```
+
+A runtime container being registered or moved: its neighbours found again.
+
+### ContainerRegistered [#containerregistered]
+
+```csharp
+public static readonly ProfilerMarker ContainerRegistered = new ProfilerMarker("nebula.containers.registered");
+```
+
+A runtime container registered: its held lease, the `RuntimeRegistered` handlers, and its held children.
+
+### RegistrySync [#registrysync]
+
+```csharp
+public static readonly ProfilerMarker RegistrySync = new ProfilerMarker("nebula.registry.syncRuntime");
+```
+
+A worker, gateway or orchestrator mirroring the runtime containers the control plane names.
+
+### WorkerRegistrationSync [#workerregistrationsync]
+
+```csharp
+public static readonly ProfilerMarker WorkerRegistrationSync = new ProfilerMarker("nebula.worker.registrationSync");
+```
+
+A worker taking the control plane's lease table: registration, leases, adoption.
+
+### PersistenceRestore [#persistencerestore]
+
+```csharp
+public static readonly ProfilerMarker PersistenceRestore = new ProfilerMarker("nebula.persistence.restore");
+```
+
+A worker spawning the entities a persistence restore read back.

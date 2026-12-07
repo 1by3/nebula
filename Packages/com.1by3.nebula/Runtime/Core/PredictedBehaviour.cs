@@ -1018,10 +1018,15 @@ namespace Nebula
 
         internal sealed override void WritePendingInputs(NetworkWriter writer)
         {
-            writer.WriteUInt(LastProcessedInputTick);
+            // The state below is where this worker left the entity after the last tick it ran. A tick run on a repeated
+            // input (its own came late) does not move LastProcessedInputTick, so that input may still wait in the buffer;
+            // carried, the receiver would step the tick a second time and the owner be corrected a tick ahead.
+            // So the inputs carried, and the tick the receiver counts from, start after the last tick run.
+            uint ran = Math.Max(LastProcessedInputTick, _lastTickedServerTick);
+            writer.WriteUInt(ran);
             int at = writer.ReserveUShort();
             ushort n = 0;
-            uint from = LastProcessedInputTick + 1;
+            uint from = ran + 1;
             for (uint t = from; t <= _newestServerInputTick && n < BufferSize; t++)
             {
                 ref var slot = ref _serverInputs[t % BufferSize];
@@ -1082,6 +1087,12 @@ namespace Nebula
                 HandoverStateReader.Set(state);
                 try { ReadState(HandoverStateReader); }
                 catch (Exception ex) { NebulaLog.Error($"ReadState of {GetType().Name} on {Identity} threw during a handover: {ex.Message}"); }
+                // The state is where the sender left the entity after the tick of its last input, and the ticks the
+                // transfer spent in flight have numbers this worker has already passed. Carry on from that tick, as after
+                // a skip: an entity that steps skipped ticks runs them with the inputs that came along (NEB-412), any other
+                // tells its owner they were dropped (NEB-484). Otherwise its first tick here starts from a state those
+                // ticks old, and the owner is corrected back by them: 50 m for a hull at 300 m/s over a 5-tick transfer.
+                if (LastProcessedInputTick != 0) _lastTickedServerTick = LastProcessedInputTick;
             }
             // A sender without server events to carry writes nothing more.
             if (reader.Remaining >= 5)
@@ -1285,6 +1296,7 @@ namespace Nebula
         /// <summary>Re-run every predicted tick after <paramref name="serverTick"/> from the state just applied, recording where each ended.</summary>
         private void Replay(uint serverTick)
         {
+            using var marker = NebulaMarkers.Replay.Auto();
             // The pose the replay starts from is the worker's at serverTick: the tick poses are rebuilt from it.
             ResetPredictedTickPose();
             if (_clientTick <= serverTick) return;

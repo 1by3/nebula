@@ -6,7 +6,7 @@ description: "ISharedCacheClient for a worker of a mesh or of Nebula Cloud: GET 
 <div className="text-sm text-fd-muted-foreground">Class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClient.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClient.cs)</div>
 
 ```csharp
-public sealed class RemoteSharedCacheClient : SharedCacheClientBase
+public sealed class RemoteSharedCacheClient : SharedCacheClientBase, ISharedCacheClaims
 ```
 
 [`ISharedCacheClient`](/docs/reference/shared-cache/i-shared-cache-client) for a worker of a mesh or of Nebula Cloud: `GET` and `PUT` `/cache/{key}` on the orchestrator ([`SharedCacheHost`](/docs/reference/shared-cache/shared-cache-host)), over the same address and mesh token that [`RemotePersistenceStore`](/docs/reference/persistence/remote-persistence-store) uses. The body is the raw object. Both ends check it against the SHA-256 in the `X-Nebula-Checksum` header, and a mismatch is a miss on a read and a refused write.
@@ -18,6 +18,16 @@ public sealed class RemoteSharedCacheClient : SharedCacheClientBase
 ```csharp
 public RemoteSharedCacheClient(string url, string token = null, int maxObjectBytes = SharedCacheKey.DefaultMaxObjectBytes, int maxConcurrent = DefaultMaxConcurrent);
 ```
+
+## Fields
+
+### ClaimTimeoutSeconds [#claimtimeoutseconds]
+
+```csharp
+public const float ClaimTimeoutSeconds = 5f;
+```
+
+Seconds a claim request may take before it counts as unsupported (claims are small; the work they save is not).
 
 ## Properties
 
@@ -47,6 +57,18 @@ protected override async Task<byte[]> GetCoreAsync(string key, CancellationToken
 
 ```csharp
 protected override async Task<bool> PutCoreAsync(string key, byte[] bytes, string checksum, CancellationToken ct);
+```
+
+### ClaimAsync [#claimasync]
+
+```csharp
+public Task<SharedCacheClaim> ClaimAsync(string key, float seconds, CancellationToken ct = default);
+```
+
+### ReleaseAsync [#releaseasync]
+
+```csharp
+public Task ReleaseAsync(string key);
 ```
 
 ### Dispose [#dispose]

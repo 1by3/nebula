@@ -131,6 +131,9 @@ namespace Nebula
         // Only claims from a new document are protected; ordinary same-document retirement still prunes.
         internal void SyncRuntime(IControlPlane controlPlane)
         {
+#if !NEBULA_SERVICE
+            using var marker = NebulaMarkers.WorkerRegistrationSync.Auto();
+#endif
             if (_claimed.Count == 0)
             {
                 ContainerRegistry.SyncRuntime(controlPlane.Leases);

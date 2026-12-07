@@ -685,6 +685,8 @@ namespace Nebula
                 if (!_seenAlive.Contains(w.WorkerId)) continue;
                 _seenAlive.Remove(w.WorkerId);
                 Log("warn", $"worker {w.WorkerId} missed heartbeats for {(ControlPlane.Now - w.LastHeartbeat).TotalSeconds:F1}s; declaring dead");
+                // What it was computing for the shared cache is not coming: its waiters take the work over at their next poll.
+                _cacheHost?.ReleaseClaimsOf(w.WorkerId);
                 ControlPlane.UnregisterWorker(w.WorkerId);
                 Telemetry.Forget(w.WorkerId);
                 Loads.Forget(w.WorkerId);

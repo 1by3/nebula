@@ -614,6 +614,7 @@ namespace Nebula
         /// <summary>A restore read came back: judge each container it asked for whose lease is still the one that asked.</summary>
         private void OnRestoreLoaded(List<string> batch, object request, IReadOnlyDictionary<string, IReadOnlyList<PersistedEntityRecord>> loaded)
         {
+            using var marker = NebulaMarkers.PersistenceRestore.Auto();
             _restoreLoadsInFlight--;
             for (int i = 0; i < batch.Count; i++)
             {
