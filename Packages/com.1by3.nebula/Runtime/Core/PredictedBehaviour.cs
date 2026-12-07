@@ -1020,7 +1020,7 @@ namespace Nebula
         {
             // The state below is where this worker left the entity after the last tick it ran. A tick run on a repeated
             // input (its own came late) does not move LastProcessedInputTick, so that input may still wait in the buffer;
-            // carried, the receiver would step the tick a second time and the owner be corrected a tick ahead (HVR-2229).
+            // carried, the receiver would step the tick a second time and the owner be corrected a tick ahead.
             // So the inputs carried, and the tick the receiver counts from, start after the last tick run.
             uint ran = Math.Max(LastProcessedInputTick, _lastTickedServerTick);
             writer.WriteUInt(ran);
