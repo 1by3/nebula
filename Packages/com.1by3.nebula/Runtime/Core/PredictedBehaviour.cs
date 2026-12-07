@@ -1018,10 +1018,15 @@ namespace Nebula
 
         internal sealed override void WritePendingInputs(NetworkWriter writer)
         {
-            writer.WriteUInt(LastProcessedInputTick);
+            // The state below is where this worker left the entity after the last tick it ran. A tick run on a repeated
+            // input (its own came late) does not move LastProcessedInputTick, so that input may still wait in the buffer;
+            // carried, the receiver would step the tick a second time and the owner be corrected a tick ahead (HVR-2229).
+            // So the inputs carried, and the tick the receiver counts from, start after the last tick run.
+            uint ran = Math.Max(LastProcessedInputTick, _lastTickedServerTick);
+            writer.WriteUInt(ran);
             int at = writer.ReserveUShort();
             ushort n = 0;
-            uint from = LastProcessedInputTick + 1;
+            uint from = ran + 1;
             for (uint t = from; t <= _newestServerInputTick && n < BufferSize; t++)
             {
                 ref var slot = ref _serverInputs[t % BufferSize];

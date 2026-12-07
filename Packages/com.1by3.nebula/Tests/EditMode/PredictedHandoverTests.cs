@@ -157,6 +157,36 @@ namespace Nebula.Tests
             Assert.AreEqual(13u, to);
         }
 
+        /// <summary>
+        /// The sender ran its last tick on a repeated input, and that tick's own input arrived after. The receiver does not
+        /// step that tick again from the carried state: it would leave the entity a tick ahead of its owner (5-15 m at 150-450 m/s).
+        /// </summary>
+        [Test]
+        public void ALateInputForATickTheSenderRanIsNotSteppedAgain()
+        {
+            PredictedBehaviourBase.ReplaySkippedTicks = true;
+            var move = new Vector3(300f, 0f, 0f);
+            float dt = NetworkTime.TickInterval;
+            var sender = MakeWalker("sender", stepSkipped: true);
+            sender.Identity.HasAuthority = true;
+            for (uint t = 1; t <= 10; t++) SendInput(sender, t, move);
+            for (uint t = 1; t <= 11; t++) { NetworkTime.Tick = t; sender.NetworkTick(t, dt); } // tick 11 repeats tick 10's input
+            SendInput(sender, 11, move); // tick 11's input, late
+            SendInput(sender, 12, move);
+            var writer = new NetworkWriter(256);
+            sender.WritePendingInputs(writer);
+
+            var receiver = MakeWalker("receiver", stepSkipped: true);
+            var reader = new NetworkReader();
+            reader.Set(writer.ToSegment());
+            receiver.ReadPendingInputs(reader);
+            receiver.Identity.HasAuthority = true;
+            NetworkTime.Tick = 12;
+            receiver.NetworkTick(12, dt);
+
+            Assert.That(receiver.SimulatedPosition.x, Is.EqualTo(12 * 300f * dt).Within(1e-3f), "ticks 1-12, each once");
+        }
+
         [Test]
         public void ABlobWithoutTheStateStillReads()
         {
