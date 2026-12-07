@@ -86,6 +86,14 @@ public float MaxLeadSpeed;
 
 The fastest a pawn is taken to travel, in metres per second, for the lead ([`LeadSeconds`](#leadseconds)): a faster move between two policy ticks reads as a jump (a teleport, a respawn) and leads nothing ([`RuntimeGridAllocator.MaxLeadSpeed`](/docs/reference/world/runtime-grid-allocator#maxleadspeed)). Raise it for a grid that fast vehicles cross on purpose. 0 (the default) keeps the allocator's own, 2,000 m/s.
 
+### AffinityGroup [#affinitygroup]
+
+```csharp
+public string AffinityGroup = "";
+```
+
+The affinity group every chunk of this grid is dealt in ([`ContainerHint.AffinityGroup`](/docs/reference/containers/container-hint#affinitygroup)), or empty for none (the default). A chunk's lease row is born in the group, and a chunk leased while the group already has an owner is leased to that owner in the same step, whichever worker asked for it, so the grid is never split while it grows. The planner then deals the whole group as one item (`docs/cohesion-hints.md`). For a world that must stay on one worker however it grows, such as a planet's surface hosted by its carrier; leave it empty for a world meant to be spread across workers.
+
 ## Methods
 
 ### Validate [#validate]

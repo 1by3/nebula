@@ -97,6 +97,14 @@ public int RequestsPerTick { get; set; }
 
 How many chunks this allocator asks for for the first time per policy tick ([`ChunkGridDefinition.RequestsPerTick`](/docs/reference/world/chunk-grid-definition#requestspertick)), nearest to its pawns first; the rest stay wanted and are asked for on the following ticks. Chunks already asked for, already registered or pinned are touched every tick whatever the budget. 0 (the default) asks for every wanted chunk at once, as before. It paces a burst: a pawn arriving, a teleport, or one that wants chunks again after [`NetworkIdentity.SetChunkInterest`](/docs/reference/core/network-identity#setchunkinterest) said it needed none, so the leases, registrations and loads behind them arrive over a few ticks instead of in one frame.
 
+### AffinityGroup [#affinitygroup]
+
+```csharp
+public string AffinityGroup { get; set; } = "";
+```
+
+The affinity group every chunk this allocator asks for is dealt in ([`ChunkGridDefinition.AffinityGroup`](/docs/reference/world/chunk-grid-definition#affinitygroup)), or empty for none (the default). Each request carries it, so the chunk's row is born in the group and leased to the group's owner, whichever worker asked.
+
 ### DeferredRequests [#deferredrequests]
 
 ```csharp

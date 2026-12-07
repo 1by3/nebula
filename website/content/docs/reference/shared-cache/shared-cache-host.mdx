@@ -13,6 +13,7 @@ Serves the orchestrator's [`ISharedCacheStore`](/docs/reference/shared-cache/i-s
 
 - `GET /cache/{key}`: the object as `application/octet-stream` with its SHA-256 in `X-Nebula-Checksum`; 404 when there is none
 - `PUT /cache/{key}`: the object as the body, with its SHA-256 in `X-Nebula-Checksum`. 201 when it was stored, 200 when the key was already stored. 400 for a bad key, a missing or wrong checksum, or an empty body; 413 over the size limit
+- `POST /cache/{key}?claim=<owner>&seconds=<s>`: claim the key for a worker that is about to compute it, or renew its claim ([`SharedCacheClaims`](/docs/reference/shared-cache/shared-cache-claims)); `seconds=0` releases it. Answers `{"state":"granted"|"held"|"stored","owner","remainingMs"}`. A put of the key ends its claim.
 
 Requests carry the mesh token in `X-Nebula-Token` when the mesh has one. Unlike the persistence endpoints, a request is answered on the HTTP server's own thread and never waits for the orchestrator's main thread, so a worker that is filling a cold cache cannot hold up the control plane. To keep it from starving the control plane of the HTTP server's threads instead, at most [`MaxConcurrent`](#maxconcurrent) requests run at once; the rest get 503 and the worker treats that as a miss.
 
@@ -68,6 +69,14 @@ Seconds after start before the first sweep.
 
 ## Properties
 
+### Claims [#claims]
+
+```csharp
+public SharedCacheClaims Claims { get; }
+```
+
+The claims workers hold on keys they are computing. The orchestrator drops a worker's when it declares the worker dead.
+
 ### Store [#store]
 
 ```csharp
@@ -115,6 +124,14 @@ public bool TryHandle(OrchestratorHttpServer.Request req, out OrchestratorHttpSe
 ```
 
 Handle `req` when it addresses the cache. False for any other request. Safe to call from several threads: it blocks only on the store.
+
+### ReleaseClaimsOf [#releaseclaimsof]
+
+```csharp
+public int ReleaseClaimsOf(string owner);
+```
+
+Drop every claim `owner` (a worker id) holds; the orchestrator calls it when it declares the worker dead.
 
 ### Tick [#tick]
 

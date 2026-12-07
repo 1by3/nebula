@@ -6,7 +6,7 @@ description: "ISharedCacheClient over a store in this process: a folder under th
 <div className="text-sm text-fd-muted-foreground">Class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClient.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClient.cs)</div>
 
 ```csharp
-public sealed class LocalSharedCacheClient : SharedCacheClientBase
+public sealed class LocalSharedCacheClient : SharedCacheClientBase, ISharedCacheClaims
 ```
 
 [`ISharedCacheClient`](/docs/reference/shared-cache/i-shared-cache-client) over a store in this process: a folder under the project or the persistent data path, or the store an orchestrator in the same process hosts.
@@ -21,6 +21,14 @@ public LocalSharedCacheClient(ISharedCacheStore store, int maxObjectBytes = Shar
 
 ## Properties
 
+### Claims [#claims]
+
+```csharp
+public SharedCacheClaims Claims { get; }
+```
+
+The claims this process has handed out on its own store.
+
 ### Backend [#backend]
 
 ```csharp
@@ -28,6 +36,18 @@ public override string Backend { get; }
 ```
 
 ## Methods
+
+### ClaimAsync [#claimasync]
+
+```csharp
+public Task<SharedCacheClaim> ClaimAsync(string key, float seconds, CancellationToken ct = default);
+```
+
+### ReleaseAsync [#releaseasync]
+
+```csharp
+public Task ReleaseAsync(string key);
+```
 
 ### GetCoreAsync [#getcoreasync]
 

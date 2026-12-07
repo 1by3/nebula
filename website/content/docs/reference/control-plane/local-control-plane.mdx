@@ -181,6 +181,14 @@ public void EnsureContainer(string containerId, ContainerAuthority authority = C
 public void EnsureRuntimeContainer(string containerId, ContainerPlacement placement, string workerId, InstanceContainerInfo instance = null);
 ```
 
+### GroupOwner [#groupowner]
+
+```csharp
+public string GroupOwner(string group);
+```
+
+The worker that holds most of an affinity group's leased containers (an active or pinned row of a registered worker that is not dead, its hint naming the group), or null when none does. Ties go to the lower worker id, so the answer does not depend on row order.
+
 ### TouchContainer [#touchcontainer]
 
 ```csharp

@@ -75,6 +75,14 @@ public abstract string Backend { get; }
 public SharedCacheStats Stats { get; }
 ```
 
+### ClaimOwner [#claimowner]
+
+```csharp
+public string ClaimOwner { get; set; } = "p-" + Environment.MachineName + "-" + Process.GetCurrentProcess().Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+```
+
+Who this process claims keys as ([`ISharedCacheClaims`](/docs/reference/shared-cache/i-shared-cache-claims)): the bootstrap sets it to the worker's id, so the orchestrator can drop a dead worker's claims; until then an id made for this process.
+
 ## Methods
 
 ### GetCoreAsync [#getcoreasync]

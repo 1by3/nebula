@@ -1,0 +1,78 @@
+---
+title: "SharedWork"
+description: "The result of NebulaSharedCache.GetOrClaimAsync: the stored bytes, or the instruction to compute them."
+---
+
+<div className="text-sm text-fd-muted-foreground">Struct in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/SharedCache/SharedCacheClaims.cs)</div>
+
+```csharp
+public readonly struct SharedWork
+```
+
+The result of [`NebulaSharedCache.GetOrClaimAsync`](/docs/reference/shared-cache/nebula-shared-cache#getorclaimasync): the stored bytes, or the instruction to compute them.
+
+## Constructors
+
+### SharedWork [#sharedwork]
+
+```csharp
+public SharedWork(SharedWorkOutcome outcome, byte[] bytes, float waitedSeconds, string waitedOn);
+```
+
+## Fields
+
+### Outcome [#outcome]
+
+```csharp
+public readonly SharedWorkOutcome Outcome;
+```
+
+### Bytes [#bytes]
+
+```csharp
+public readonly byte[] Bytes;
+```
+
+The stored object on a hit; null when this process must compute it.
+
+### WaitedSeconds [#waitedseconds]
+
+```csharp
+public readonly float WaitedSeconds;
+```
+
+Seconds spent waiting on another process's claim.
+
+### WaitedOn [#waitedon]
+
+```csharp
+public readonly string WaitedOn;
+```
+
+The other process waited on, if any.
+
+## Properties
+
+### MustCompute [#mustcompute]
+
+```csharp
+public bool MustCompute { get; }
+```
+
+This process must compute the data (and should store it, which ends any claim it holds).
+
+### HoldsClaim [#holdsclaim]
+
+```csharp
+public bool HoldsClaim { get; }
+```
+
+This process holds the claim on the key: store the data when done, or [`NebulaSharedCache.ReleaseAsync`](/docs/reference/shared-cache/nebula-shared-cache#releaseasync) it.
+
+## Methods
+
+### ToString [#tostring]
+
+```csharp
+public override string ToString();
+```
