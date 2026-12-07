@@ -6,7 +6,7 @@ The policy itself, and why it is shaped this way, is `docs/compatibility-policy.
 ## The rule, in one paragraph
 
 A **client** may talk to a **gateway** that accepts its protocol: the accepted range is
-`HelloMsg.MinProtocolVersion`..`HelloMsg.ProtocolVersion`, currently 32..33; protocols 31 and older are not supported. Anything outside that is refused
+`HelloMsg.MinProtocolVersion`..`HelloMsg.ProtocolVersion`, currently 33..34; protocols 32 and older are not supported. Anything outside that is refused
 with `JoinRejectReason.ProtocolUnsupported` and the gateway's range, so the client can tell "update the game"
 from "this server has not been upgraded yet". A **gateway, worker and orchestrator of one mesh** must speak the
 **same** protocol, exactly; a mismatch is refused with a logged reason. The game's own content version is a
@@ -45,6 +45,7 @@ Protocol numbers are read from `HelloMsg.ProtocolVersion` at each release tag (`
 | unreleased | 31 | the ticks a worker dropped (NEB-484): a trailing range on `OwnerState`, after its events section; **additive**, so the window is 30..31 |
 | unreleased | 32 | far classes, compact far updates and the replica hand-over (`docs/interest-management.md` D110 to D112): optional fields behind new `FarEntry` flag bits and a new message, `FarPoses` (53); **additive**, so the window is 31..32 |
 | unreleased | 33 | client requests (FND-50, `docs/client-requests.md`): messages `ClientRequest` (54), `ClientRequestRouted` (55), `ClientRequestReply` (56); **additive**, so the window is 32..33 |
+| unreleased | 34 | per-entity chunk interest (`NetworkIdentity.SetChunkInterest`): a client-to-gateway message, `ClientChunkInterest` (57); **additive**, so the window is 33..34 |
 
 Every step in that table was breaking, because until now there was no window to be additive inside: a gateway
 required an exact match, and `HelloMsg.Write` could not even announce a version other than the one it was built
@@ -181,6 +182,8 @@ full so that a field of 32 fails instead of being skipped), and `protocol-32-han
 at 31 the rate check of `ProtocolCompatibility.MinClientProtocol` narrows nothing: every client a gateway admits honours the rate.
 
 33 is additive: client requests (`[ClientRequestRpc]`, FND-50, `docs/client-requests.md`). Three new message ids and no change to any existing message: `ClientRequest` (54, client to gateway), `ClientRequestRouted` (55, gateway to worker, or worker to worker when the entity has moved) and `ClientRequestReply` (56, worker or gateway to client). A client of 32 never sends 54 and is never sent 56, so it is sent exactly the bytes it was and nothing is gated on the negotiated version (`HelloMsg.ClientRequestVersion` names the first protocol that has them). Workers and gateways match exactly. The window is 32..33: `MinProtocolVersion` moves to 32 (N-1, D1), so clients of 31 are refused, which the protocol-31 recording proves (`ARecordedProtocol31ClientIsRefusedWithTheGatewaysRange`). The protocol-32 recording replays as N-1 through a frozen protocol-32 decoder (`Fixtures/Protocol32GatewayDecoder.cs`, which reads far classes and `FarPoses` and fails on anything after them), `AProtocol32ClientIsSentBytesItCanRead` checks that a client of 32 is sent none of messages 54 to 56 while a client of 33 sends a request, and `protocol-33-handshake.json` was recorded for the next bump.
+
+34 is additive: per-entity chunk interest (`NetworkIdentity.SetChunkInterest`). One new message id and no change to any existing message: `ClientChunkInterest` (57, client to gateway), the chunk grids a client's pawn, or a carrier it rides in, needs no chunks of now, so the gateway sends that client no window of their rows. A client of 33 never sends it, and a gateway sends no client anything new, so a client of 33 is sent exactly the bytes it was and nothing is gated on the negotiated version (`HelloMsg.ChunkInterestVersion` names the first protocol that has it). Workers and gateways match exactly. The same change adds an optional `group` argument to the control-plane op `EnsureRuntimeContainer` and to a hosted grid's setting, and claims on the orchestrator's shared-cache HTTP endpoint; none of them is on this wire, and the control plane has no protocol number of its own (its processes run one build, which their `Hello` already checks). The window is 33..34: `MinProtocolVersion` moves to 33 (N-1, D1), so clients of 32 are refused, which the protocol-32 recording proves (`ARecordedProtocol32ClientIsRefusedWithTheGatewaysRange`). The protocol-33 recording replays as N-1 through a frozen protocol-33 decoder (`Fixtures/Protocol33GatewayDecoder.cs`, the protocol-32 reader that also reads `ClientRequestReply` in full and fails on anything after it), `AProtocol33ClientIsSentBytesItCanRead` checks what a client of 33 is sent while a client of 34 opts out of a grid and back in, and `protocol-34-handshake.json` was recorded for the next bump.
 
 ## Bumping the protocol
 

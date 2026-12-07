@@ -1,17 +1,19 @@
 ---
 title: Wire protocol specification
-description: Implement or inspect Nebula protocol version 32, including byte encodings, message layouts, delivery classes, and compatibility rules.
+description: Implement or inspect Nebula protocol version 34, including byte encodings, message layouts, delivery classes, and compatibility rules.
 ---
 
-Use this specification to inspect Nebula traffic or implement a peer that interoperates with protocol version 32. It defines the application payload carried by Nebula's LiteNetLib connections. LiteNetLib packet headers, acknowledgements, fragmentation, and connection negotiation are outside this specification.
+Use this specification to inspect Nebula traffic or implement a peer that interoperates with protocol version 34. It defines the application payload carried by Nebula's LiteNetLib connections. LiteNetLib packet headers, acknowledgements, fragmentation, and connection negotiation are outside this specification.
 
 The words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** describe interoperability requirements. The source of truth for this version is `Packages/com.1by3.nebula/Runtime/Protocol/Messages.cs`.
 
 ## Compatibility
 
-The current protocol version is `33`. Every `Hello` carries the version its sender speaks.
+The current protocol version is `34`. Every `Hello` carries the version its sender speaks.
 
-A gateway accepts clients of protocol 32 and 33: `HelloMsg.MinProtocolVersion` is `32` and `HelloMsg.ProtocolVersion` is `33`, and a client of 31 or older is refused with `ProtocolUnsupported` and the gateway's range. Gateway-to-worker and worker-to-worker connections MUST match protocol `33` exactly. Before 1.0 a protocol change may close the client window to the new version; protocols 23 and 28 did, and protocols 24 to 27 and 29 to 33 did not.
+A gateway accepts clients of protocol 33 and 34: `HelloMsg.MinProtocolVersion` is `33` and `HelloMsg.ProtocolVersion` is `34`, and a client of 32 or older is refused with `ProtocolUnsupported` and the gateway's range. Gateway-to-worker and worker-to-worker connections MUST match protocol `34` exactly. Before 1.0 a protocol change may close the client window to the new version; protocols 23 and 28 did, and protocols 24 to 27 and 29 to 34 did not.
+
+Protocol 34 added per-entity chunk interest: one client-to-gateway message, `ClientChunkInterest` (57), with which a client names the chunk grids its pawn needs no chunks of. No existing message changed, and a gateway sends no client anything new. A client of 33 never sends `ClientChunkInterest`, so a gateway sends it the same bytes as before. Because the client window is N and N-1, clients of 32 are refused from protocol 34 on.
 
 Protocol 33 added [client requests](/docs/guides/client-requests): three messages, `ClientRequest` (54), `ClientRequestRouted` (55) and `ClientRequestReply` (56). No existing message changed. A client of 32 never sends `ClientRequest` and is never sent `ClientRequestReply`, so a gateway sends it the same bytes as before. Because the client window is N and N-1, clients of 31 are refused from protocol 33 on.
 
@@ -154,7 +156,7 @@ Positions and rotations are relative to this container unless a behavior's docum
 | `EntityFlags.OwnerDisconnected` | 4 | The owning client is disconnected and the worker is keeping the entity for the reclaim grace. The worker announces the entity again, in place, when the bit changes. |
 | `EntityFlags.PortalGhost` | 8 | A ghost spawn only: the sender ghosts the entity because it is in the band of a portal face whose other side the receiver holds. The receiver keeps it as a proxy only, posed through the link in its own scene. |
 
-Unknown flag bits are reserved. A version 32 sender MUST write them as zero.
+Unknown flag bits are reserved. A version 34 sender MUST write them as zero.
 
 ## Message registry
 
@@ -218,8 +220,9 @@ The direction abbreviations are client (`C`), gateway (`G`), and worker (`W`). `
 | 54 | `ClientRequest` | `C-G` | Reliable ordered | [`ClientRequest`](#client-requests) |
 | 55 | `ClientRequestRouted` | `G-W`, `W-W` | Reliable ordered | [`ClientRequestRouted`](#client-requests) |
 | 56 | `ClientRequestReply` | `W-G-C`, `G-C` | Reliable ordered | [`ClientRequestReply`](#client-requests) |
+| 57 | `ClientChunkInterest` | `C-G` | Reliable ordered | [`ClientChunkInterest`](#interest-management) |
 
-IDs not listed in this table are reserved. A version 32 sender MUST NOT use them.
+IDs not listed in this table are reserved. A version 34 sender MUST NOT use them.
 
 ## Message layouts
 
@@ -758,6 +761,7 @@ InterestResync := u32 have_seq
 EntityRedirect := u64 net_id, u16 new_worker_index
 EntityForget   := u64 net_id, u32 entity_epoch
 ClientFocusHint := u8 generation, u8 clear, [f64 x, f64 y, f64 z]   ; x, y, z are absent when clear is nonzero
+ClientChunkInterest := u8 count, string grid_key[count]                ; protocol 34
 ```
 
 A region's coordinate on each axis is `floor((position - offset) / edge)` in double precision, over absolute world
@@ -805,6 +809,8 @@ advisory. A gateway MUST drop a hint containing a non-finite value, MUST rate-li
 `FocusMode` it has assigned that client allows: clamped to `InterestHintMaxDistance` of the client's pawn under the
 default `PawnClamped` mode, refused outright when the client has no pawn to clamp to, taken as sent under `Free`,
 or ignored under `Disabled`. A client cannot set or query its own `FocusMode`.
+
+`ClientChunkInterest` (protocol 34) is the complete set of chunk grids the client's pawn, or a carrier it rides in, needs no chunks of now, each named by its grid key. A client sends it only when the set changes, and an empty list clears it; a new connection starts from an empty set. A sender MUST NOT write more than 64 keys, and a receiver reads at most 64. The gateway then sends that client no window of those grids' chunk rows around its foci; the rows its entities stand in are sent as always. It only withholds rows from the client that sends it.
 
 ```text
 FarEntities := u16 count, FarEntry[count]
