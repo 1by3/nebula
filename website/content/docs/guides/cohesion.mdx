@@ -39,7 +39,7 @@ The group travels with the entity in its spawn, ghost-spawn and handover message
 
 **Handover.** When a worker hands over any member, it hands over every member it owns, to the same worker, in the same pass. Each member is a normal handover: its own epoch bump, its own ghost, its own redirect. A member that is itself a carrier takes its passengers too.
 
-**Rebalancing.** Each worker reports which of its containers hold members of which group. The planner treats those containers as a single item: they are dealt together, to one worker, exactly like containers sharing an [`AffinityGroup`](/docs/guides/orchestrator-and-dashboard). A group whose members are all in one container binds nothing.
+**Rebalancing.** Each worker reports which of its containers hold members of which group. The planner treats those containers as a single item: they are dealt together, to one worker, exactly like containers sharing an [`AffinityGroup`](/docs/guides/orchestrator-and-dashboard). A group whose members are all in one container binds nothing. An item stays with the worker that holds most of its cost: a container that newly joins it is moved to that worker, and the rest of the item does not move.
 
 **Physics diagnostics.** A `Joint` between two entities in one cohesion group is no longer reported as crossing containers: you promised one worker simulates both.
 

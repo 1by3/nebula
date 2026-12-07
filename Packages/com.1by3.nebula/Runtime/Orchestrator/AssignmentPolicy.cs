@@ -298,9 +298,18 @@ namespace Nebula
         private struct Item
         {
             public List<string> Ids;
+            /// <summary>Each member's live owner today ("" for none), parallel to <see cref="Ids"/>.</summary>
+            public List<string> Owners;
+            /// <summary>Each member's cost, parallel to <see cref="Ids"/>: what decides which worker holds most of a group.</summary>
+            public List<float> Costs;
             public ulong Key;
             public float Cost;
             public string Owner;
+            /// <summary>
+            /// A group some of whose members are not on <see cref="Owner"/>: a container that joined it unowned or somewhere
+            /// else. The pass brings those members to the owner (<see cref="Reunite"/>) and leaves the rest of the group where it is.
+            /// </summary>
+            public bool Split;
             /// <summary>Highest seam cost of the members: how much the planner is charged for cutting beside it.</summary>
             public float Seam;
             /// <summary>Any member asked for a worker to itself.</summary>
@@ -401,14 +410,18 @@ namespace Nebula
             _moves.Clear();
             _saturated.Clear();
             List<Item> snapshot = null;
-            var changes = Deal(input, ref snapshot);
+            List<Item> dealt = null;
+            var changes = Deal(input, ref snapshot, ref dealt);
+            // A group that a pass left where it is but that has members elsewhere (one that just joined, one a split left
+            // behind) gets them back, whichever branch of the deal returned.
+            if (dealt != null) Reunite(dealt, input, changes);
             // Whatever the deal came to, say why the busiest worker is still hot when nothing it holds may move
             // (docs/cohesion-rebalancing.md, D5). Runs last so it can see the change list it is judging.
             ReportSaturation(snapshot, input, changes);
             return changes;
         }
 
-        private List<KeyValuePair<string, string>> Deal(AssignmentInput input, ref List<Item> snapshot)
+        private List<KeyValuePair<string, string>> Deal(AssignmentInput input, ref List<Item> snapshot, ref List<Item> dealt)
         {
             var changes = new List<KeyValuePair<string, string>>();
             var workers = input.Eligible.OrderBy(w => w.WorkerIndex).Select(w => w.WorkerId).ToList();
@@ -419,6 +432,7 @@ namespace Nebula
             Collect(input.Baked, input, items);
             Collect(input.Runtime, input, items);
             items = MergeGroups(items, input);
+            dealt = items;
             ReportUnsplittable(items, input);
             int n = items.Count;
             if (n == 0) return changes;
@@ -613,10 +627,13 @@ namespace Nebula
         /// </summary>
         private void Move(List<KeyValuePair<string, string>> changes, in Item item, string to, string reason)
         {
-            foreach (string id in item.Ids)
+            for (int m = 0; m < item.Ids.Count; m++)
             {
+                string id = item.Ids[m];
+                // A member already on the destination stays put: the group moves to it, not through it.
+                if (item.Ids.Count > 1 && item.Owners[m] == to) continue;
                 changes.Add(new KeyValuePair<string, string>(id, to));
-                _moves.Add(new AssignmentMove { ContainerId = id, From = item.Owner ?? "", To = to, Reason = reason });
+                _moves.Add(new AssignmentMove { ContainerId = id, From = item.Ids.Count > 1 ? item.Owners[m] : item.Owner ?? "", To = to, Reason = reason });
             }
         }
 
@@ -638,16 +655,20 @@ namespace Nebula
             {
                 var c = containers[i];
                 var hint = input.HintOf(c.ContainerId);
+                string owner = input.OwnerOf(c.ContainerId);
+                float cost = CostOf(c.ContainerId, input.Occupancy) * hint.EffectiveMultiplier;
                 items.Add(new Item
                 {
                     Ids = new List<string>(1) { c.ContainerId },
+                    Owners = new List<string>(1) { owner },
+                    Costs = new List<float>(1) { cost },
                     Key = OrderKey(c),
-                    Cost = CostOf(c.ContainerId, input.Occupancy) * hint.EffectiveMultiplier,
-                    Owner = input.OwnerOf(c.ContainerId),
+                    Cost = cost,
+                    Owner = owner,
                     Seam = hint.EffectiveSeamCost,
                     Dedicated = hint.Dedicated,
                     // A hold defers a move, so it only means anything while the container has an owner to stay with.
-                    Held = input.IsHeld(c.ContainerId) && input.OwnerOf(c.ContainerId) != "",
+                    Held = input.IsHeld(c.ContainerId) && owner != "",
                     HoldSeconds = input.HoldSeconds(c.ContainerId),
                     GroupLabel = "",
                     Scope = c.ScopeKey ?? "",
@@ -658,8 +679,10 @@ namespace Nebula
         /// <summary>
         /// Fold the containers that must be dealt together into one item, so the curve gives them to a single
         /// worker: costs add up, the item sits at its lowest member's Morton key (its first position on the curve),
-        /// and it counts as owned only when every member is already on the same worker - an item that got split is
-        /// an orphan the next pass puts back together. Two things bind containers together, and they compose: an
+        /// and it is owned by the live worker that holds most of its cost. A member that is unowned or on another worker
+        /// (a container that just joined the group, or one a split left behind) does not unseat that owner: the item is
+        /// marked <see cref="Item.Split"/> and the pass brings the member to the owner (<see cref="Reunite"/>). Only an
+        /// item no live worker holds any of is placed afresh. Two things bind containers together, and they compose: an
         /// <see cref="ContainerHint.AffinityGroup"/> on the hint, and an entity cohesion group whose members sit in
         /// more than one container (<see cref="AssignmentInput.Cohesion"/>, <c>docs/cohesion-hints.md</c> D7). A
         /// container in both is in one item with everything either of them names. Returns the list unchanged when
@@ -711,6 +734,8 @@ namespace Nebula
                 var head = merged[slot];
                 var member = items[i];
                 head.Ids.AddRange(member.Ids);
+                head.Owners.AddRange(member.Owners);
+                head.Costs.AddRange(member.Costs);
                 head.Cost += member.Cost;
                 head.Key = Math.Min(head.Key, member.Key);
                 head.Seam = Math.Max(head.Seam, member.Seam);
@@ -719,17 +744,85 @@ namespace Nebula
                 // moves would be the split the group exists to prevent.
                 head.Held |= member.Held;
                 head.HoldSeconds = Math.Max(head.HoldSeconds, member.HoldSeconds);
-                // One dissenting owner makes the whole item unowned, which is what puts it back on one worker.
-                if (head.Owner != member.Owner) head.Owner = "";
                 merged[slot] = head;
             }
             for (int i = 0; i < merged.Count; i++)
             {
                 var item = merged[i];
+                if (item.Ids.Count > 1)
+                {
+                    // The worker holding most of the item's cost owns it; a member anywhere else is brought to it, so a
+                    // container joining a group, or one left behind by a split, never sends the whole group elsewhere.
+                    item.Owner = MajorityOwner(item);
+                    item.Split = false;
+                    for (int m = 0; m < item.Owners.Count; m++) if (item.Owners[m] != item.Owner) item.Split = true;
+                }
                 if (item.Owner == "") item.Held = false; // an item nobody owns is placed, hold or not
                 merged[i] = item;
             }
             return merged;
+        }
+
+        /// <summary>
+        /// The live worker holding most of an item's cost (most members when costs tie; then the lower worker id), or "" when no
+        /// member has a live owner.
+        /// </summary>
+        private static string MajorityOwner(in Item item)
+        {
+            string best = "";
+            float bestCost = -1f;
+            int bestCount = 0;
+            for (int m = 0; m < item.Owners.Count; m++)
+            {
+                string o = item.Owners[m];
+                if (o == "") continue;
+                float cost = 0f;
+                int count = 0;
+                for (int k = 0; k < item.Owners.Count; k++)
+                    if (item.Owners[k] == o) { cost += item.Costs[k]; count++; }
+                bool better = cost > bestCost + 1e-6f
+                    || (Math.Abs(cost - bestCost) <= 1e-6f && (count > bestCount || (count == bestCount && string.CompareOrdinal(o, best) < 0)));
+                if (better) { best = o; bestCost = cost; bestCount = count; }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Bring the members of a split group (<see cref="Item.Split"/>) to the worker that owns the group, unless the pass
+        /// already moved the group: a container that joined a group unowned or on another worker goes where the group is,
+        /// and the group itself stays. A member under a live hold stays until its hold expires.
+        /// </summary>
+        private void Reunite(List<Item> items, AssignmentInput input, List<KeyValuePair<string, string>> changes)
+        {
+            HashSet<string> moved = null;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (!item.Split || item.Owner == "") continue;
+                if (moved == null)
+                {
+                    moved = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var c in changes) moved.Add(c.Key);
+                }
+                bool groupMoved = false;
+                foreach (string id in item.Ids) if (moved.Contains(id)) { groupMoved = true; break; }
+                if (groupMoved) continue;
+                for (int m = 0; m < item.Ids.Count; m++)
+                {
+                    string id = item.Ids[m];
+                    if (item.Owners[m] == item.Owner) continue;
+                    if (item.Owners[m] != "" && input.IsHeld(id)) continue;
+                    changes.Add(new KeyValuePair<string, string>(id, item.Owner));
+                    _moves.Add(new AssignmentMove
+                    {
+                        ContainerId = id,
+                        From = item.Owners[m],
+                        To = item.Owner,
+                        Reason = $"{id} {(item.Owners[m] == "" ? "joined" : "was split from")} {(item.GroupLabel != "" ? item.GroupLabel : "its group")}, "
+                            + $"which {item.Owner} holds; it goes to {item.Owner} and the rest of the group stays where it is",
+                    });
+                }
+            }
         }
 
         /// <summary>

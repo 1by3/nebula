@@ -60,6 +60,15 @@ namespace Nebula
         /// for a grid that fast vehicles cross on purpose. 0 (the default) keeps the allocator's own, 2,000 m/s.
         /// </summary>
         public float MaxLeadSpeed;
+        /// <summary>
+        /// The affinity group every chunk of this grid is dealt in (<see cref="ContainerHint.AffinityGroup"/>), or empty for none
+        /// (the default). A chunk's lease row is born in the group, and a chunk leased while the group already has an owner is
+        /// leased to that owner in the same step, whichever worker asked for it, so the grid is never split while it grows. The
+        /// planner then deals the whole group as one item (<c>docs/cohesion-hints.md</c>). For a world that must stay on one
+        /// worker however it grows, such as a planet's surface hosted by its carrier; leave it empty for a world meant to be
+        /// spread across workers.
+        /// </summary>
+        public string AffinityGroup = "";
 
         /// <summary>The reason this grid cannot be activated, or null when it is well formed.</summary>
         public string Validate()
@@ -72,6 +81,7 @@ namespace Nebula
             if (Reach < 0f) return "a chunk grid's reach cannot be negative";
             if (RequestsPerTick < 0) return "a chunk grid's requests per tick cannot be negative";
             if (MaxLeadSpeed < 0f) return "a chunk grid's maximum lead speed cannot be negative";
+            if (!string.IsNullOrEmpty(AffinityGroup) && AffinityGroup.IndexOf(',') >= 0) return "a chunk grid's affinity group cannot contain a comma";
             return null;
         }
 
@@ -106,6 +116,7 @@ namespace Nebula
             if (Reach > 0f) w.Prop("reach", Reach);
             if (RequestsPerTick > 0) w.Prop("requests", RequestsPerTick);
             if (MaxLeadSpeed > 0f) w.Prop("maxLeadSpeed", MaxLeadSpeed);
+            if (!string.IsNullOrEmpty(AffinityGroup)) w.Prop("group", AffinityGroup);
             w.EndObject();
             return sb.ToString();
         }
@@ -131,6 +142,7 @@ namespace Nebula
                 Reach = (float)ControlPlaneJson.Num(o, "reach"),
                 RequestsPerTick = (int)ControlPlaneJson.Num(o, "requests"),
                 MaxLeadSpeed = (float)ControlPlaneJson.Num(o, "maxLeadSpeed"),
+                AffinityGroup = ControlPlaneJson.Str(o, "group") ?? "",
             };
             if (o.TryGetValue("anchor", out var a) && a is List<object> list && list.Count >= 3)
                 d.Anchor = new Vector3Int((int)Num(list[0]), (int)Num(list[1]), (int)Num(list[2]));

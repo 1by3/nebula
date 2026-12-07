@@ -555,6 +555,7 @@ namespace Nebula
             OwnPhysicsFrame = Bool(o, "frame"),
             FrameInterest = (FrameInterestMode)(byte)Num(o, "interest"),
             FrameApproachMargin = (float)Num(o, "approach"),
+            AffinityGroup = Str(o, "group") ?? "",
         };
 
         /// <summary>Write a placement as the arguments of an <c>EnsureRuntimeContainer</c> op.</summary>
@@ -566,6 +567,9 @@ namespace Nebula
             if (p.OwnPhysicsFrame) op.Arg("frame", true);
             if (p.FrameInterest != FrameInterestMode.WithCarrier) op.Arg("interest", (long)p.FrameInterest);
             if (p.FrameApproachMargin > 0f) op.Arg("approach", p.FrameApproachMargin);
+            // Written only when set, so an op without a group is byte for byte what it was; an orchestrator that predates the
+            // argument ignores it and leases the row to the worker that asked, as before.
+            if (!string.IsNullOrEmpty(p.AffinityGroup)) op.Arg("group", p.AffinityGroup);
             return op;
         }
 

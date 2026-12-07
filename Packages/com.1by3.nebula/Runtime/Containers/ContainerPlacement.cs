@@ -131,6 +131,15 @@ namespace Nebula
         /// space around it also looks into it (<see cref="Container.FrameApproachMargin"/>). 0 is off.
         /// </summary>
         public float FrameApproachMargin;
+        /// <summary>
+        /// The affinity group the container is dealt in from the moment its lease row exists (<see cref="ContainerHint.AffinityGroup"/>),
+        /// or empty for none. Read by the control plane when it creates the row (<see cref="IControlPlane.EnsureRuntimeContainer"/>):
+        /// the row is born with the group in its hint and, when another container of the group already has an owner, leased to that
+        /// owner rather than to the worker that asked, so a group that grows is never split, not even for a planning pass. Ignored
+        /// for a row that exists already and for an inherited container. Not part of the row's placement afterwards: the group
+        /// lives in the row's hint.
+        /// </summary>
+        public string AffinityGroup;
 
         /// <summary>No parent: the box is placed in its scope.</summary>
         public bool IsRoot => string.IsNullOrEmpty(ParentId);

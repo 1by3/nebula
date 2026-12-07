@@ -111,6 +111,12 @@ namespace Nebula.World
         /// them arrive over a few ticks instead of in one frame.
         /// </summary>
         public int RequestsPerTick { get; set; }
+        /// <summary>
+        /// The affinity group every chunk this allocator asks for is dealt in (<see cref="ChunkGridDefinition.AffinityGroup"/>), or empty
+        /// for none (the default). Each request carries it, so the chunk's row is born in the group and leased to the group's owner,
+        /// whichever worker asked.
+        /// </summary>
+        public string AffinityGroup { get; set; } = "";
         /// <summary>Wanted chunks left for a later tick by <see cref="RequestsPerTick"/> at the last <see cref="Tick"/> (diagnostics).</summary>
         public int DeferredRequests { get; private set; }
 
@@ -327,6 +333,16 @@ namespace Nebula.World
         {
             if (!grid.IsHosted)
             {
+                if (!string.IsNullOrEmpty(AffinityGroup))
+                {
+                    // The same root placement the overloads below make, carrying the group (docs/cohesion-hints.md).
+                    var instance = InstanceOf(id, coord);
+                    var root = NebulaWorker.RootPlacement(grid.BoundsOf(coord), instance);
+                    root.AffinityGroup = AffinityGroup;
+                    if (pinned) worker.EnsureRuntimeContainer(id, root, instance);
+                    else worker.RequestRuntimeContainer(id, root, instance);
+                    return;
+                }
                 if (pinned) worker.EnsureRuntimeContainer(id, grid.BoundsOf(coord), InstanceOf(id, coord));
                 else worker.RequestRuntimeContainer(id, grid.BoundsOf(coord), InstanceOf(id, coord));
                 return;
@@ -342,6 +358,7 @@ namespace Nebula.World
                 plane.RemoveContainer(lease.ContainerId);
             }
             var placement = grid.PlacementOf(coord);
+            if (!string.IsNullOrEmpty(AffinityGroup)) placement.AffinityGroup = AffinityGroup;
             if (pinned) worker.EnsureRuntimeContainer(id, placement, InstanceOf(id, coord));
             else worker.RequestRuntimeContainer(id, placement, InstanceOf(id, coord));
         }
