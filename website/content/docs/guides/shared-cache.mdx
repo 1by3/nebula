@@ -43,6 +43,34 @@ public static class TerrainBaker
 - `PutAsync(key, bytes, ct)` stores the bytes unless the key is already stored. It does not throw when the store is unavailable: the data is dropped and the next worker computes it. Do not change `bytes` until the task completes.
 - Check `NebulaSharedCache.IsAvailable` to find out whether this process has a cache at all.
 
+## Compute once when two workers miss at the same time
+
+Two workers that miss the same key at the same time both compute it, because neither has stored it yet. When the work takes seconds, ask the cache who computes it instead. One worker claims the key and computes it. Every other worker waits for its result.
+
+```csharp title="RouteBaker.cs"
+public static Task<byte[]> GetOrBakeAsync(string key, CancellationToken ct) =>
+    NebulaSharedCache.GetOrComputeAsync(key, _ => Task.Run(() => Bake(key), ct), new SharedWorkOptions
+    {
+        ClaimSeconds   = 30f, // about as long as the work usually takes
+        MaxWaitSeconds = 60f, // the longest this worker waits on another
+    }, ct);
+```
+
+`GetOrComputeAsync` reads the key first. On a miss it claims the key:
+
+- If no other worker is computing it, this worker gets the claim, runs your function, stores the result, and ends the claim. The claim is renewed while your function runs. If your function throws, the claim is released and the exception reaches you.
+- If another worker is computing it, this worker waits for the result. It asks every `PollSeconds` (0.25 by default) on the thread pool, so it never blocks your thread, and returns the bytes the other worker stored.
+- If the other worker's claim runs out before it stores anything, or the orchestrator declares that worker dead, the waiting worker takes the claim over and computes the data itself.
+- After `MaxWaitSeconds`, a waiting worker stops waiting and computes the data itself, without a claim.
+
+When your code reads and computes in separate steps, call `GetOrClaimAsync` instead. It returns a `SharedWork`: `Bytes` holds the stored object, or `MustCompute` is true and you compute it. Store the result with `PutAsync`, which ends the claim. If the work fails, call `ReleaseAsync(key)` so that the next worker does not wait for the claim to run out. `ClaimAsync` and `ReleaseAsync` are also available on their own.
+
+A claim belongs to a worker, not to a call. Two calls in the same process share the claim, so they don't wait on each other. If one process can ask for the same key twice at once, make the second call wait for the first.
+
+Claims are kept in the orchestrator's memory, not in its database. If the orchestrator restarts, it forgets them, and the next worker that asks gets the claim. If the orchestrator is older than this feature, or the process has no cache, nothing waits: `GetOrClaimAsync` reports `Uncoordinated`, and you compute the data as on any miss.
+
+In a mesh, a worker claims a key with `POST /cache/{key}?claim=<worker id>&seconds=<seconds>` on the orchestrator's dashboard address. `seconds=0` releases the claim. The answer is `{"state":"granted"|"held"|"stored","owner":…,"remainingMs":…}`. A claim lasts at most 10 minutes unless it is renewed.
+
 ## Write-once keys
 
 The cache is **content-addressed** and **write-once**. You choose the key, and one key must always mean the same bytes. Build it from a name and a hash of every input that affects the result, such as `terrain.v3.<hash of seed and settings>`.
