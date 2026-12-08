@@ -573,5 +573,148 @@ namespace Nebula.Tests
                 Assert.AreEqual(0, _largeMemberWarnings);
             });
         }
+
+        // ------------------------------------------------------------------------------------ scenario 92 (NEB-520)
+
+        /// <summary>
+        /// Scenario 92 (a), <c>docs/frame-clusters.md</c> D32: a ship flies out of a planet's frame where no chunk is leased
+        /// at the exit. It stays in the frame, past its face, with no step off, and the grid reads its true cell (what the
+        /// allocator leases); once a chunk is registered there it leaves into it once and never comes back. Before D32 the
+        /// fallback put it in the planet's own chunk, from where the next resolve took it into the frame again, every tick.
+        /// </summary>
+        [Test]
+        public void AShipLeavingAPlanetsFrameWhereNoChunkIsStaysInItUntilOneIsThenLeavesOnce()
+        {
+            Watched("a ship leaving a planet's frame where no chunk is", 120.0, () =>
+            {
+                System();
+                var tessera = _carriers[0];
+                double half = Sides[0] * 0.5;
+                var start = new Vector3((float)(half - 150.0), 0f, 0f);
+                NetworkIdentity ship = null;
+                W.Act(() =>
+                {
+                    ship = NetworkPrefabs.Instantiate(_shipPrefab, start, Quaternion.identity, tessera.Carried.ContentRoot);
+                    W.Instance.SpawnServerDriven(ship, tessera.Carried);
+                });
+                ship.SetLocalPose(tessera.Carried, start, Quaternion.identity);
+                _riders.Add(ship);
+                Step(4);
+                var thrust = ship.GetComponent<Thrust>();
+                thrust.Velocity = new Vector3(200f, 0f, 0f);
+                var expected = AbsoluteOf(ship);
+                var last = ship.Container;
+                int changes = 0, wrongCell = 0;
+                double worst = 0.0;
+                var path = new System.Text.StringBuilder();
+                // 3 s at 200 m/s: 600 m, out through the face 150 m ahead, with nothing leased beyond it.
+                int outTicks = Mathf.CeilToInt(3f / Dt);
+                for (int t = 0; t < outTicks; t++)
+                {
+                    Step();
+                    var v = Double3.From(thrust.Velocity);
+                    expected += new Double3(v.X * thrust.LastDt, v.Y * thrust.LastDt, v.Z * thrust.LastDt);
+                    var now = AbsoluteOf(ship);
+                    worst = Math.Max(worst, Distance(now, expected));
+                    expected = now;
+                    if (ship.Container != last) { changes++; last = ship.Container; if (path.Length < 400) path.Append($" {t}:{last?.ContainerId}"); }
+                    if (_space.CoordOf(ship) != CoordOf(now)) wrongCell++;
+                }
+                var past = Distance(AbsoluteOf(ship), Planets[0]) - half;
+                Debug.Log($"[carriers] 92 (a) out of a planet's frame with no chunk at the exit: {changes} container changes over {outTicks} ticks ({path}), {past:0} m past the face, space {(ship.Space != null ? ship.Space.ContainerId : "scope")}, worst step error {worst * 1000:0.0000} mm, ticks the grid read another cell {wrongCell}");
+                Assert.That(past, Is.GreaterThan(100.0), "the ship is well past the frame's face");
+                Assert.AreEqual(0, changes, "it never left the frame to come back: no chunk holds the exit");
+                Assert.AreEqual(tessera.Carried, ship.Space, "it is held in the frame");
+                Assert.That(worst, Is.LessThan(Millimetre), "with no step off");
+                Assert.AreEqual(0, wrongCell, "the grid reads the cell it really is in, where the allocator leases");
+
+                // A chunk is leased where it is: it leaves into it, once, and stays out.
+                changes = 0;
+                worst = 0.0;
+                path.Clear();
+                for (int t = 0; t < outTicks; t++)
+                {
+                    LeaseAround(expected, ship);
+                    Step();
+                    var v = Double3.From(thrust.Velocity);
+                    expected += new Double3(v.X * thrust.LastDt, v.Y * thrust.LastDt, v.Z * thrust.LastDt);
+                    var now = AbsoluteOf(ship);
+                    worst = Math.Max(worst, Distance(now, expected));
+                    expected = now;
+                    if (ship.Container != last) { changes++; last = ship.Container; if (path.Length < 400) path.Append($" {t}:{last?.ContainerId}"); }
+                }
+                Debug.Log($"[carriers] 92 (a) a chunk leased at the exit: {changes} container changes ({path}), space {(ship.Space != null ? ship.Space.ContainerId : "scope")}, worst step error {worst * 1000:0.0000} mm");
+                Assert.AreEqual(1, changes, "it left the frame once");
+                Assert.IsNull(ship.Space, "into open space");
+                Assert.AreEqual(_chunks[CoordOf(AbsoluteOf(ship))], ship.Container, "in the chunk where it is");
+                Assert.That(worst, Is.LessThan(Millimetre), "with no step off");
+                Assert.AreEqual(0, _largeMemberWarnings);
+            });
+        }
+
+        /// <summary>
+        /// Scenario 92 (b), <c>docs/frame-clusters.md</c> D33: <see cref="NetworkIdentity.PlaceAtAbsolute"/> on a worker puts
+        /// an entity at an absolute point in the box of the cluster that owns it, at once and exactly: 9,900 km along into
+        /// another cluster's chunk, into a planet's frame 100 km from its centre where no claim holds the point, and not at
+        /// all where no box holds it. Before D33 a game converted the point and wrote it with
+        /// <see cref="NetworkIdentity.PlaceInScope"/>, which read it about the entity's own cluster.
+        /// </summary>
+        [Test]
+        public void APlacementByAbsolutePointLandsInTheBoxOfTheClusterThatOwnsIt()
+        {
+            Watched("placements by absolute point", 120.0, () =>
+            {
+                System();
+                var a = Planets[0] + new Double3(Sides[0] * 0.5 + 300_000.0, 0.0, 0.0);
+                var ship = Ship(a, out var crate);
+                Step(4);
+                Assume.That(Distance(AbsoluteOf(ship), a), Is.LessThan(Millimetre), "the ship starts where it was put");
+                var aboard = AbsoluteOf(crate) - AbsoluteOf(ship);
+
+                // 9,900 km along, where chunks are leased: another cluster's.
+                var b = a + new Double3(0.0, 0.0, 9_900_000.0);
+                LeaseAround(b, ship);
+                Step(4);
+                var turn = Quaternion.Euler(0f, 30f, 0f);
+                bool placed = false;
+                W.Act(() => placed = ship.PlaceAtAbsolute(b, turn));
+                double offB = Distance(AbsoluteOf(ship), b);
+                var inB = ship.Container;
+                Step(4);
+                double offBLater = Distance(AbsoluteOf(ship), b);
+                Debug.Log($"[carriers] 92 (b) placed 9,900 km along: placed {placed}, container {inB?.ContainerId} (expected {_chunks[CoordOf(b)].ContainerId}), off {offB * 1000:0.0000} mm at once, {offBLater * 1000:0.0000} mm 4 ticks later, cluster {ScopeClusters.ClusterOf(ship)}");
+                Assert.IsTrue(placed);
+                Assert.AreEqual(_chunks[CoordOf(b)], inB, "in the chunk that holds the point, at once");
+                Assert.That(offB, Is.LessThan(Millimetre), "exactly where asked, at once");
+                Assert.That(offBLater, Is.LessThan(Millimetre), "and still there after the keep");
+                Assert.That(Distance(AbsoluteOf(crate) - AbsoluteOf(ship), Double3.From(turn * aboard.ToVector3())), Is.LessThan(0.05), "the hold's crate came along, turned with the ship");
+
+                // Into Doormat's frame, 100 km from its centre: no claim holds the point, its carried box does.
+                var doormat = _carriers[2];
+                var local = new Double3(100_000.0, 50.0, -20_000.0);
+                var c = Planets[2] + local;
+                W.Act(() => placed = ship.PlaceAtAbsolute(c, Quaternion.identity));
+                var spaceC = ship.Space;
+                double offC = Distance(ship.FramePosition, local);
+                Step(4);
+                double offCLater = Distance(AbsoluteOf(ship), c);
+                Debug.Log($"[carriers] 92 (b) placed in a planet's frame 100 km from its centre: placed {placed}, space {(spaceC != null ? spaceC.ContainerId : "scope")}, frame-local off {offC * 1000:0.0000} mm at once, absolute off {offCLater * 1000:0.0000} mm 4 ticks later");
+                Assert.IsTrue(placed);
+                Assert.AreEqual(doormat.Carried, spaceC, "in the planet's frame, at once");
+                Assert.That(offC, Is.LessThan(Millimetre), "at the frame-local point");
+                Assert.That(offCLater, Is.LessThan(0.01), "and still there after a few ticks");
+
+                // Where no box holds the point: nothing moves.
+                var before = AbsoluteOf(ship);
+                var beforeIn = ship.Container;
+                var nowhere = Planets[4] + new Double3(0.0, 30_000_000.0, 0.0);
+                W.Act(() => placed = ship.PlaceAtAbsolute(nowhere, Quaternion.identity));
+                Debug.Log($"[carriers] 92 (b) placed where no box is: placed {placed}, moved {Distance(AbsoluteOf(ship), before) * 1000:0.0000} mm");
+                Assert.IsFalse(placed, "no box holds the point");
+                Assert.AreEqual(beforeIn, ship.Container);
+                Assert.That(Distance(AbsoluteOf(ship), before), Is.LessThan(Millimetre), "nothing moved");
+                Assert.AreEqual(0, _largeMemberWarnings);
+            });
+        }
     }
 }
