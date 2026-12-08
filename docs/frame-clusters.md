@@ -354,10 +354,23 @@ cluster's root a transform hangs under.
   next changed physics scene where two members touch. D3's guarantee ("two members closer than `ClusterReach` share a
   cluster") holds for a box only if the box's cells count. A runtime container gets its size after it is placed, so
   the registry asks the frame again once it has one (`FitMember`).
+- **A member container is never split, and a large one chains.** Everything inside a member container (its
+  entities, its children, a whole region) is always in the container's one cluster, simulated about that cluster's
+  origin. A container up to 16 cells a side (4,096 cells: 32 km at the default reach) occupies every cell of its box,
+  so it also joins every cluster within a cell of its faces: a 10 km octant grid, or a 50 km region box at a reach of
+  4,096 m, chains everything near it into one cluster. A larger box (a 50 km region at the default reach, a 200 km
+  octant) is grouped by its centre alone, a one-time warning names it, and its contents are still one cluster about
+  one origin: at 100 km from the origin, about 8 mm, as before M2. **Rule for games:** in a frame that needs clusters
+  (a planet), put the ground in as chunks or containers no wider than a few `ClusterReach`; a container wider than
+  about 4 x `ClusterReach` directly in such a frame makes everything in it and beside it one cluster. The extent
+  warning (`ClusterExtentWarning`, `LargestClusterExtent`) catches the case where the contents are spread out: a
+  cluster's extent is measured over its authoritative entities.
 - **A cluster's origin follows its authoritative entities when it has any**, the members' bounds otherwise, and this
   step runs every tick, between passes too; only the regrouping waits for the pass. Before clusters the origin
   followed what the worker simulated, every tick, and a member container (an octant) holds entities kilometres from
-  its own position. The bounds, not the mean, as §2 says.
+  its own position. The centre of their bounds, not their mean, as §2 says: a crowd in one corner does not pull the
+  origin from a lone entity in another (`AClustersOriginIsTheCentreOfWhatItSimulatesNotTheMean`: twenty crates at one
+  end of a 6 km cluster and one at the other, mean 2,714 m from the centre, origin at the centre).
 - **The primary cluster** (what the frame-wide members answer for with no current cluster) has the most authoritative
   entities, then the most entities, then the most members. It is counted again on the first ask after a worker tick,
   after a cluster is added or members move, and after an entity enters or leaves one of the frame's containers: a
@@ -369,7 +382,13 @@ cluster's root a transform hangs under.
 - **No physics scenes, no second cluster.** A frame on a process that cannot take a scene (outside play mode without a
   `SceneFactory`, or a client) keeps one cluster whatever its size: precision there is what it was before M2.
 - **Pose history entries are tagged with their cluster.** An origin shift moves only that cluster's entries; a cluster
-  change shifts and retags the entity's own. `HistoryRewind` rewinds only the entities of the query's cluster.
+  change shifts and retags the entity's own. `HistoryRewind` rewinds only the entities of the query's cluster, and a
+  target that merged into the shooter's cluster since the rewound tick is posed where it was, in the shooter's scene.
+- **The pass skips the regrouping when nothing changed.** Each cluster keeps what it knows of its members
+  (`FrameCluster.Infos`: their container, their entity, their place at the last pass), rebuilt only when Nebula moved
+  members or a root's child count changed. A pass hashes every member's cluster, identity and cells into a digest; the
+  same digest as at the last pass that moved nothing means no union-find, no dictionaries and no allocation. The
+  origin step every tick reads the authoritative entities and the cached places, and allocates nothing.
 - **Re-entry.** `PhysicsFrames.IsReentry` is true on the tick of a cluster change and the tick after it (Unity raises
   `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body changes scene).
 - **`ClusterChanged`** is `(from, to)`, raised once per source cluster after a batch has moved.
@@ -381,14 +400,17 @@ planet's centre each sit 0.5 m from their own cluster's origin, sleep by tick 25
 M2 the far one never slept); a body flown from one group to another 20 km away changes cluster 3 times (1 merge, 3,077
 m from the other group's nearest member at a reach of 2,048 m; 2 splits) with a worst frame-local step error of
 0.163 mm, no unreported jump, and no woken sleeper; a ship changing cluster at 300 m/s keeps its frame velocity to
-0.0074 m/s. The pass over 5,000 members in 199 clusters costs 7.2 ms (12.6 ms the first time) on a development
-machine: affordable every 8 ticks for a test of that size, too much for a busy worker; the regrouping is not yet
-skipped when no member changed cell.
+0.0074 m/s. Over 5,000 members in 198 clusters, on a development machine in the Editor: the first pass 4.2 ms, an
+unchanged pass 0.72 ms and 0 bytes, a pass where 1 % of the members changed cell 3.8 ms, the origin step 0.23 ms a
+tick. A rewind for a shooter poses a target in its cluster to 0.000 mm and leaves a body 100 km away in another
+cluster alone; a target that merged into the shooter's cluster 10 ticks after the rewound tick is posed to 0.12 mm.
+The worker's interest record and its far-tier position are right in both clusters to 0.1 mm and 5 mm (the float step
+of the scope's space at 100 km) and stay so across an origin shift of either.
 
 **For M3:** `Near` and `Offset` can be built on `ClusterOf`, `ClusterAt` and `Current`. The ambiguity warning belongs
 where the frame-wide members fall back to the primary cluster while the frame has several
-(`PhysicsFrame.Cluster` with no current cluster). The user guide must say what a game changes (below). Skipping the
-regrouping when no member changed cell is the obvious cost cut.
+(`PhysicsFrame.Cluster` with no current cluster). The user guide must say what a game changes (below), and the rule
+for large containers above.
 
 **What a game must change for M2:**
 
