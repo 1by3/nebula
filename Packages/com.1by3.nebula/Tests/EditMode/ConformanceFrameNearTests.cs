@@ -21,8 +21,17 @@ namespace Nebula.Tests
     /// </para>
     /// </summary>
     [Category("Conformance")]
+    [TestFixture(ClusterScenes.Separate)]
+    [TestFixture(ClusterScenes.Shared)]
     public sealed class ConformanceFrameNearTests
     {
+        /// <summary>Where the frame's clusters simulate: the fixture runs in both (NEB-513, D20).</summary>
+        private readonly ClusterScenes _mode;
+
+        public ConformanceFrameNearTests(ClusterScenes mode) { _mode = mode; }
+
+        private bool Shared => _mode == ClusterScenes.Shared;
+
         private const float PlanetSize = 500_000f;
         private const float ChunkWidth = 512f;
         private const float Top = 204_800f;
@@ -44,6 +53,7 @@ namespace Nebula.Tests
         {
             _walkInterval = PhysicsFrames.WarnWalkInterval;
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
+            PhysicsFrames.DefaultClusterScenes = _mode;
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _material = new PhysicsMaterial("crate") { staticFriction = 0.6f, dynamicFriction = 0.6f, bounciness = 0f };
             _definition = ScriptableObject.CreateInstance<WorldDefinition>();
@@ -78,6 +88,7 @@ namespace Nebula.Tests
             _mesh.Dispose();
             PhysicsFrames.DrainPool();
             PhysicsFrames.SceneFactory = null;
+            PhysicsFrames.DefaultClusterScenes = ClusterScenes.Separate;
             PhysicsFrames.SceneDisposer = null;
             foreach (var c in new List<Container>(ContainerRegistry.Runtime)) if (c != null) Object.DestroyImmediate(c.gameObject);
             ContainerRegistry.PruneRuntime(new HashSet<ulong>());
@@ -320,7 +331,11 @@ namespace Nebula.Tests
                 warnings.Clear();
                 PhysicsFrames.ResetWarnings();
 
-                for (int i = 0; i < 5; i++) _ = Frame.PhysicsScene; // one call site
+                for (int i = 0; i < 5; i++) // one call site
+                {
+                    if (Shared) _ = Frame.Root;
+                    else _ = Frame.PhysicsScene;
+                }
                 Assert.AreEqual(1, warnings.Count, "once for a call site read five times");
                 StringAssert.Contains("PhysicsSceneAt", warnings[0], "the message names the fix");
                 StringAssert.Contains("PhysicsFrames.Near", warnings[0]);
@@ -328,6 +343,12 @@ namespace Nebula.Tests
                 _ = Frame.Origin;                                   // a second site
                 _ = _planet.Carried.ContentRoot;                    // a third, through the container
                 Assert.AreEqual(3, warnings.Count, "once more for each other call site");
+                if (Shared)
+                {
+                    _ = Frame.PhysicsScene;
+                    _ = Frame.Scene;
+                    Assert.AreEqual(3, warnings.Count, "the frame's one scene is no ambiguous read when its clusters share it (D20)");
+                }
 
                 using (PhysicsFrames.Near(far))
                 {

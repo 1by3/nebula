@@ -15,7 +15,26 @@ namespace UnityEngine
         public static float SqrMagnitude(Vector3 a) => 0;
         public float magnitude => 0;
     }
-    public struct PhysicsScene { }
+    public struct RaycastHit { }
+    public struct Ray { }
+    public static class Mathf { public const float Infinity = float.PositiveInfinity; }
+    public struct PhysicsScene
+    {
+        public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance = Mathf.Infinity, int layerMask = -5) => false;
+        public bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hitInfo, float maxDistance = Mathf.Infinity, int layerMask = -5) { hitInfo = default; return false; }
+        public bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hitInfo, float maxDistance = Mathf.Infinity, int layerMask = -5) { hitInfo = default; return false; }
+        public int OverlapSphere(Vector3 position, float radius, Collider[] results, int layerMask) => 0;
+    }
+    public static class Physics
+    {
+        public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance = Mathf.Infinity) => false;
+        public static bool Raycast(Ray ray, out RaycastHit hitInfo, float maxDistance = Mathf.Infinity) { hitInfo = default; return false; }
+        public static RaycastHit[] RaycastAll(Ray ray, float maxDistance = Mathf.Infinity) => null;
+        public static bool BoxCast(Vector3 center, Vector3 halfExtents, Vector3 direction) => false;
+        public static bool CapsuleCast(Vector3 point1, Vector3 point2, float radius, Vector3 direction, float maxDistance = Mathf.Infinity) => false;
+        public static bool Linecast(Vector3 start, Vector3 end) => false;
+    }
+    public class Collider : Component { }
     public class Object
     {
         public static Object Instantiate(Object original) => original;
@@ -53,6 +72,7 @@ namespace Nebula
         public Vector3 LocalToSimulation(Vector3 local) => local;
         public PhysicsScene PhysicsSceneAt(Vector3 position) => default;
         public FrameCluster ClusterOf(Component c) => null;
+        public float ClaimExit(Vector3 origin, Vector3 direction) => 0;
     }
     public struct NearScope : System.IDisposable { public void Dispose() { } }
     public static class PhysicsFrames

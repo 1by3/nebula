@@ -23,8 +23,17 @@ namespace Nebula.Tests
     /// </para>
     /// </summary>
     [Category("Conformance")]
+    [TestFixture(ClusterScenes.Separate)]
+    [TestFixture(ClusterScenes.Shared)]
     public sealed class ConformanceFrameClusterPassTests
     {
+        /// <summary>Where the frame's clusters simulate: the fixture runs in both (NEB-513, D20).</summary>
+        private readonly ClusterScenes _mode;
+
+        public ConformanceFrameClusterPassTests(ClusterScenes mode) { _mode = mode; }
+
+        private bool Shared => _mode == ClusterScenes.Shared;
+
         private const float PlanetSize = 500_000f;
         private const float ChunkWidth = 512f;
         private const double Tolerance = 1e-4; // 0.1 mm
@@ -60,6 +69,7 @@ namespace Nebula.Tests
         {
             _passTicks = PhysicsFrames.ClusterPassTicks;
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
+            PhysicsFrames.DefaultClusterScenes = _mode;
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _material = new PhysicsMaterial("crate") { staticFriction = 0.6f, dynamicFriction = 0.6f, bounciness = 0f };
             _definition = ScriptableObject.CreateInstance<WorldDefinition>();
@@ -100,6 +110,7 @@ namespace Nebula.Tests
             _mesh.Dispose();
             PhysicsFrames.DrainPool();
             PhysicsFrames.SceneFactory = null;
+            PhysicsFrames.DefaultClusterScenes = ClusterScenes.Separate;
             PhysicsFrames.SceneDisposer = null;
             foreach (var c in new List<Container>(ContainerRegistry.Runtime)) if (c != null) Object.DestroyImmediate(c.gameObject);
             ContainerRegistry.PruneRuntime(new HashSet<ulong>());
@@ -215,7 +226,8 @@ namespace Nebula.Tests
             Assert.AreEqual(2, Frame.Clusters.Count, "two clusters");
             Assert.That(Distance(lone.FramePosition, loneCluster.Origin), Is.LessThan(4 * Reach), "the lone body is simulated near Unity's origin, in its claim (D12)");
             Assert.AreEqual(loneCluster.Scene, lone.gameObject.scene, "in its cluster's scene");
-            Assert.AreNotEqual(crowdCluster.Scene, loneCluster.Scene, "which is not the crowd's");
+            if (Shared) Assert.AreEqual(crowdCluster.Scene, loneCluster.Scene, "which is the crowd's: the frame's one scene (D20)");
+            else Assert.AreNotEqual(crowdCluster.Scene, loneCluster.Scene, "which is not the crowd's");
         }
 
         // ------------------------------------------------------------------------------------ 3: merge and split
@@ -276,7 +288,8 @@ namespace Nebula.Tests
                 Tick(1);
                 if (!reentryChecked)
                 {
-                    Assert.IsTrue(PhysicsFrames.IsReentry(mover), $"tick {_tick - 1}: IsReentry on the tick after the change at {changedAt}");
+                    if (Shared) Assert.IsFalse(PhysicsFrames.IsReentry(mover), $"tick {_tick - 1}: no re-entry after an in-scene change at {changedAt} (D20)");
+                    else Assert.IsTrue(PhysicsFrames.IsReentry(mover), $"tick {_tick - 1}: IsReentry on the tick after the change at {changedAt}");
                     reentryChecked = true;
                 }
                 var now = Frame.ClusterOf(mover);
@@ -295,7 +308,8 @@ namespace Nebula.Tests
                 {
                     changes++;
                     Assert.That(probe.Deltas.Count, Is.GreaterThan(0), "a cluster change is heard as an origin shift");
-                    Assert.That(probe.SceneChanges, Is.EqualTo(changes), "and as a change of physics scene");
+                    if (Shared) Assert.That(probe.SceneChanges, Is.EqualTo(0), "never as a change of physics scene in a shared scene (D20)");
+                    else Assert.That(probe.SceneChanges, Is.EqualTo(changes), "and as a change of physics scene");
                     Assert.AreSame(now, probe.CurrentAtShift, "with the new cluster current");
                     Assert.AreEqual(now.Scene, mover.gameObject.scene, "the mover is in its new cluster's scene");
                     if (now == groupB || (Frame.ClusterOf(sleepers[5]) == now))

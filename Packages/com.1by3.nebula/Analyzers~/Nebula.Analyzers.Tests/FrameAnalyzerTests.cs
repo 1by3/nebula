@@ -125,6 +125,23 @@ public class FrameAnalyzerTests
     [Test] public void NEB0005_ignores_the_same_object_and_other_arithmetic() =>
         Assert.That(Run(Head + "class A { void M(Transform a, Transform b, Vector3 v) {\n var d = a.position - a.position;\n var e = a.position - v;\n var f = a.position + b.position;\n var g = Vector3.Distance(a.position, a.position);\n } }", "Game", true, "NEB0005"), Is.Empty);
 
+    // ---- NEB0006 ----
+
+    [Test] public void Casts_with_no_max_distance_are_reported() =>
+        Assert.That(Run(Head + "class A { void M(PhysicsScene s, Vector3 o, Vector3 d, Ray r) {\n s.Raycast(o, d);\n s.Raycast(o, d, out var h);\n Physics.Raycast(o, d);\n Physics.RaycastAll(r);\n Physics.BoxCast(o, o, d);\n } }"),
+            Is.EqualTo(new[] { "NEB0006@3", "NEB0006@4", "NEB0006@5", "NEB0006@6", "NEB0006@7" }));
+
+    [Test] public void Casts_bounded_by_infinity_are_reported() =>
+        Assert.That(Run(Head + "class A { void M(PhysicsScene s, Vector3 o, Vector3 d) {\n s.Raycast(o, d, Mathf.Infinity);\n s.SphereCast(o, 1f, d, out var h, float.PositiveInfinity);\n Physics.CapsuleCast(o, o, 1f, d, float.MaxValue);\n Physics.Raycast(o, d, maxDistance: Mathf.Infinity);\n } }"),
+            Is.EqualTo(new[] { "NEB0006@3", "NEB0006@4", "NEB0006@5", "NEB0006@6" }));
+
+    [Test] public void Bounded_and_clamped_casts_and_other_queries_are_fine() =>
+        Assert.That(Run(Head + "class A { void M(PhysicsFrame f, PhysicsScene s, Vector3 o, Vector3 d, float reach, Collider[] buffer) {\n s.Raycast(o, d, 100f);\n s.Raycast(o, d, out var h, reach);\n s.Raycast(o, d, f.ClaimExit(o, d));\n Physics.CapsuleCast(o, o, 1f, d, 5f);\n s.OverlapSphere(o, 2f, buffer, -1);\n Physics.Linecast(o, d);\n } }"),
+            Is.Empty);
+
+    [Test] public void NEB0006_is_not_reported_in_a_Nebula_assembly() =>
+        Assert.That(Run(Head + "class A { void M(PhysicsScene s, Vector3 o, Vector3 d) { s.Raycast(o, d); } }", "Nebula.Runtime"), Is.Empty);
+
     // ---- switches ----
 
     private const string Bad = "class A { PhysicsScene s; void M(PhysicsFrame f, Transform t, Vector3 p) { t.SetParent(f.Root); var a = p - f.Origin; var b = f.Scene; } }";
