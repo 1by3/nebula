@@ -1290,6 +1290,8 @@ namespace Nebula
             Quaternion rotation = t.rotation;
             Vector3 velocity = e.Motion.Velocity;
             var space = e.Space;
+            // Out of the simulation space of the entity's own cluster when its frame has several (docs/frame-clusters.md §5).
+            using var inCluster = PhysicsFrames.Enter(e);
             if (space != null)
             {
                 velocity = PhysicsFrames.ConvertVelocity(velocity, position, space, null);
