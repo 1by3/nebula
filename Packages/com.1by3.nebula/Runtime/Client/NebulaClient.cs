@@ -1256,7 +1256,7 @@ namespace Nebula
             // worker does between a carrier's tick and its contents', or the deck is a frame behind under the pawn.
             // On a client that renders frames every prediction step's BeginSimulation syncs before it simulates, so
             // only the portal step of a pawn outside a frame needs it here. A sync of its own here would also take
-            // everything drawing moved, a whole physics frame's colliders (D25), and the step's move of that frame
+            // everything posing for drawing moved, a whole physics frame's colliders, and the step's move of that frame
             // would take them all again (NEB-445).
             bool portalStep = pawn && (Portals.Known.Count > 0 || _portalPhysics.HasRigs);
             bool pawnFramed = pawn && LocalPlayer.Space != null && LocalPlayer.Space.Frame != null;

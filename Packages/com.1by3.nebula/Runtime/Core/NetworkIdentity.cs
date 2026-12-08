@@ -823,7 +823,7 @@ namespace Nebula
             var own = Container != null && Container.Frame != null ? Container.Frame.ClusterOfRoot(t.parent) : null;
             if (own != null)
             {
-                if (Container == space && FrameCluster.MembersCarryOrigin)
+                if (Container == space)
                 {
                     PhysicsFrames.PlaceMember(Container.Frame, t, position, rotation);
                     return;
@@ -2155,7 +2155,7 @@ namespace Nebula
                 FrameCluster fromCluster = null, toCluster = null;
                 Double3 keepPosition = default;
                 Quaternion keepRotation = default;
-                if (frameOfTo != null && container != null && FrameCluster.MembersCarryOrigin && PhysicsFrames.MayChangeCluster(frameOfTo))
+                if (frameOfTo != null && container != null && !PhysicsFrames.RendersFrames && PhysicsFrames.MayChangeCluster(frameOfTo))
                 {
                     fromCluster = fromSpace == toSpace ? frameOfTo.ClusterUnder(transform) : null;
                     Double3 at;

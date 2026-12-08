@@ -141,7 +141,7 @@ namespace Nebula
 
         /// <summary>Whether this process may give <paramref name="frame"/> more clusters: a worker with real physics scenes to put them in.</summary>
         private static bool CanAddClusters(PhysicsFrame frame) =>
-            FrameCluster.MembersCarryOrigin && frame.OwnsScene && (Application.isPlaying || SceneFactory != null);
+            !RendersFrames && frame.OwnsScene && (Application.isPlaying || SceneFactory != null);
 
         private static Vector3Int CellOf(Double3 p, double reach) =>
             new Vector3Int((int)Math.Floor(p.X / reach), (int)Math.Floor(p.Y / reach), (int)Math.Floor(p.Z / reach));

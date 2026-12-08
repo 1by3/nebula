@@ -67,8 +67,8 @@ namespace Nebula
         /// <summary>
         /// Raised every time cameras start drawing on a client, once everything Nebula moves for drawing is in place: the
         /// scene (by -offset, which is zero when the camera is near Unity's origin or the scene origin is off) and the
-        /// children of each physics frame drawn about a render origin. Unlike <see cref="Shifted"/>, which comes before the
-        /// frames' children are moved and only when the scene is, this is the place to queue draws a game issues itself
+        /// drawn scopes (portals). Unlike <see cref="Shifted"/>, which comes before the drawn scopes are posed and only when
+        /// the scene is moved, this is the place to queue draws a game issues itself
         /// with world matrices (instanced meshes): a matrix built from a transform here is the one Unity draws it with,
         /// and a scene position p is drawn at p - offset. Draws queued here need no putting back.
         /// </summary>
@@ -139,7 +139,7 @@ namespace Nebula
 
         /// <summary>
         /// Move the scene and <paramref name="cameras"/> for drawing. Called by <see cref="PhysicsFrames"/> as cameras start
-        /// drawing, after the frames' children took their render origins. Returns the offset used (zero: nothing moved).
+        /// drawing. Returns the offset used (zero: nothing moved).
         /// </summary>
         internal static Vector3 Begin(IReadOnlyList<Camera> cameras, List<PhysicsFrame> frames, PhysicsFrame simulating)
         {

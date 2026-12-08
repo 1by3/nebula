@@ -102,13 +102,13 @@ namespace Nebula
     /// <see cref="PhysicsFrame.Root"/>, <see cref="PhysicsFrame.Scene"/>, <see cref="PhysicsFrame.PhysicsScene"/> and
     /// <see cref="PhysicsFrame.Origin"/> answer for the current cluster (<see cref="PhysicsFrames.Current"/>).
     /// <para>
-    /// On a worker the cluster's <see cref="Root"/> stays at the identity pose, and each <i>member</i> (a direct child of
-    /// the root: a chunk of a planet's ground, an entity standing directly in the frame, the frame's interior geometry)
-    /// carries the origin: it sits at its frame-local position less <see cref="Origin"/>, worked out in double, so every
-    /// position Unity composes under it stays small however large the frame is (D1). On a client the root sits at minus
-    /// the origin and members keep their frame-local positions (D2). Read and write a member's pose through
-    /// <see cref="PhysicsFrame.LocalOf(Transform)"/> and <see cref="PhysicsFrame.Attach(Transform, Double3)"/>, which
-    /// hide the difference.
+    /// The cluster's <see cref="Root"/> stays at the identity pose under the frame's pivot, and each <i>member</i> (a
+    /// direct child of the root: a chunk of a planet's ground, an entity standing directly in the frame, the frame's
+    /// interior geometry) carries the origin: it sits at its frame-local position less <see cref="Origin"/>, worked out
+    /// in double, so every position Unity composes under it stays small however large the frame is (D1). A worker and a
+    /// client hold the same layout (<c>docs/frame-clusters.md</c> D29): a client's one cluster follows its render anchor
+    /// and what it predicts, and the pivot alone carries the frame's drawn pose. Read and write a member's pose through
+    /// <see cref="PhysicsFrame.LocalOf(Transform)"/> and <see cref="PhysicsFrame.Attach(Transform, Double3)"/>.
     /// </para>
     /// </summary>
     public sealed class FrameCluster
@@ -129,22 +129,18 @@ namespace Nebula
 
         /// <summary>
         /// The cluster's floating origin: the frame-local point that sits at Unity's origin in the cluster's simulation
-        /// space (<c>docs/container-tree.md</c> D19). Zero until a worker moves it with <see cref="PhysicsFrames.ShiftOrigin(PhysicsFrame, Double3)"/>.
+        /// space (<c>docs/container-tree.md</c> D19), and on a client the point the frame is drawn about too
+        /// (<c>docs/frame-clusters.md</c> D29). Zero until it is moved: by a worker
+        /// (<see cref="PhysicsFrames.ShiftOrigin(PhysicsFrame, Double3)"/>), or by a client as its render anchor travels.
         /// </summary>
         public Double3 Origin { get; internal set; }
 
         /// <summary>
         /// The frame-local point a member's <c>localPosition</c> is measured from: the cluster's <see cref="Origin"/>
-        /// once a worker has shifted it (members carry the origin, D1), and zero on a client, whose root carries it
-        /// (D2). Every helper that reads or writes a member's pose goes through this one value.
+        /// (members carry the origin, D1), on a worker and on a client alike (<c>docs/frame-clusters.md</c> D29). Every
+        /// helper that reads or writes a member's pose goes through this one value.
         /// </summary>
         internal Double3 MemberOrigin;
-
-        /// <summary>
-        /// Whether an origin shift moves the members rather than the root (D1): on a worker, where the root stays at
-        /// the identity. The one place the two layouts are told apart; everything else reads <see cref="MemberOrigin"/>.
-        /// </summary>
-        internal static bool MembersCarryOrigin => !PhysicsFrames.RendersFrames;
 
         /// <summary>A member whose frame-local position Nebula knows exactly, and the <c>localPosition</c> it was given for it.</summary>
         internal struct Anchor
@@ -179,7 +175,7 @@ namespace Nebula
 
         /// <summary>
         /// Put every member where it belongs about <paramref name="memberOrigin"/>: an anchored one from its exact
-        /// frame-local point, anything else moved by the difference (worked out in double). Worker only.
+        /// frame-local point, anything else moved by the difference (worked out in double).
         /// </summary>
         internal void MoveMembers(Double3 memberOrigin)
         {
@@ -567,7 +563,9 @@ namespace Nebula
 
         /// <summary>
         /// Raised after this frame's origin moved: the delta every cached simulation-space position of this frame gets
-        /// (pose history, interpolation buffers and game caches are moved by Nebula for its own entities).
+        /// (pose history, interpolation buffers and game caches are moved by Nebula for its own entities), and every
+        /// <c>localPosition</c> of a member (a direct child of the root) got. On a worker, and on a client as its
+        /// render anchor travels (<c>docs/frame-clusters.md</c> D29).
         /// </summary>
         public event Action<Vector3> Shifted;
 
@@ -747,8 +745,8 @@ namespace Nebula
         internal Vector3 LocalToSimulationNear(Vector3 local) => local + OffsetForLocal(Double3.From(local), false).ToVector3();
 
         /// <summary>
-        /// Where frame-local zero sits in simulation space: minus the origin on a worker (the root at the identity, its
-        /// members carrying the origin), the root's own position on a client while it predicts, zero in render space.
+        /// Where frame-local zero sits in simulation space: minus the origin (the root at the identity, its members
+        /// carrying the origin), on a worker and on a client while it predicts; zero in render space.
         /// </summary>
         internal Vector3 RootOffset => RootOffsetPrecise.ToVector3();
 
@@ -778,7 +776,7 @@ namespace Nebula
         /// <summary>
         /// <paramref name="local"/>, a point in the local coordinates of <paramref name="t"/> (which hangs under the root,
         /// or is the root), in frame-local coordinates, composed in double from the local poses in between, plus the
-        /// frame-local point the root's children are measured from (the floating origin on a worker, zero on a client).
+        /// frame-local point the root's children are measured from (the floating origin).
         /// </summary>
         internal Double3 PointOf(Transform t, Vector3 local)
         {
@@ -829,23 +827,6 @@ namespace Nebula
             var origin = cluster.MemberOrigin;
             return origin == Double3.Zero ? memberLocal : (origin + memberLocal).ToVector3();
         }
-
-        /// <summary>
-        /// Where the root goes under the pivot for drawing about <see cref="RenderOrigin"/> (D25): minus the render
-        /// origin, less what the members carry (nothing on a client; a frame a worker in the same process has shifted
-        /// carries its origin in its members).
-        /// </summary>
-        internal Vector3 RenderRootPosition
-        {
-            get
-            {
-                var origin = Cluster.MemberOrigin;
-                return origin == Double3.Zero ? -RenderOrigin : (origin - RenderOrigin).ToVector3();
-            }
-        }
-
-        /// <summary>Where the root goes for the frame's simulation pose: the identity on a worker, minus the origin on a predicting client.</summary>
-        internal Vector3 SimulationRootPosition => (Cluster.MemberOrigin - Cluster.Origin).ToVector3();
 
         /// <summary>
         /// Put <paramref name="t"/> in this frame at the frame-local point <paramref name="frameLocal"/>, turned by
@@ -960,33 +941,36 @@ namespace Nebula
         /// <summary>The first cluster's scene is the frame's own (it goes back to the pool when the frame is released).</summary>
         internal bool OwnsScene { get => _clusters[0].OwnsScene; set => _clusters[0].OwnsScene = value; }
 
-        // ---- render pose and render origin (D11, D25)
+        // ---- render pose and the client's origin (D11, D29)
 
         /// <summary>
-        /// The transform <see cref="Root"/> hangs under: the frame's own top level. On a worker, and on a client while
-        /// the frame simulates, it stays at the identity pose, so the root's simulation pose is exact. On a client
-        /// drawing the frame it carries the frame's render pose about <see cref="RenderOrigin"/> (D25).
+        /// The transform <see cref="Root"/> hangs under: the frame's own top level. The root stays at the identity under
+        /// it. On a worker, and on a client while the frame simulates, the pivot stays at the identity pose too, so the
+        /// members' simulation poses are exact. On a client drawing the frame it carries the frame's drawn pose about its
+        /// origin: the carrier's pose times the frame-local origin, composed in double (<c>docs/frame-clusters.md</c> D29).
         /// </summary>
         internal Transform Pivot;
 
         /// <summary>
-        /// Whether this frame may be drawn about a render origin near the camera (D25). On by default; a game turns it
-        /// off for a frame it poses itself. A frame whose content stays near its own origin (a ship's) never uses one
-        /// whatever this says, as long as the anchor stays within <see cref="PhysicsFrames.RenderOriginThreshold"/>.
+        /// Whether a client may move this frame's origin (<see cref="Origin"/>) to follow its render anchor and what it
+        /// predicts (<c>docs/frame-clusters.md</c> D29). On by default; with it off the client's origin stays at the frame's
+        /// own (zero), and what stands far from it is drawn and predicted with a float's spacing at that distance (a
+        /// centimetre 200 km out). A frame whose content stays near its own origin (a ship's) never moves it either way.
         /// </summary>
         public bool UseRenderOrigin { get; set; } = true;
 
         /// <summary>
-        /// The frame-local point the frame is drawn about on a rendering client (D25): zero while the render anchor is
-        /// near the frame's own origin, else the anchor's frame-local position snapped to
-        /// <see cref="PhysicsFrames.RenderOriginStep"/>. Always zero on a worker.
+        /// The frame-local point the frame is drawn about on a rendering client: its origin (<see cref="Origin"/>),
+        /// narrowed, which a client keeps near its render anchor by the worker's rule
+        /// (<see cref="PhysicsFrames.OriginShiftThreshold"/>, <see cref="PhysicsFrames.OriginShiftStep"/>,
+        /// <c>docs/frame-clusters.md</c> D29). Always zero on a worker.
         /// </summary>
-        public Vector3 RenderOrigin { get; internal set; }
+        public Vector3 RenderOrigin => PhysicsFrames.RendersFrames ? Cluster.Origin.ToVector3() : Vector3.zero;
 
         /// <summary>
         /// Where the frame is drawn: its carrier's position as <see cref="PhysicsFrames.PoseForRender()"/> last posed it
         /// (on a worker, and before the first pose, the carrier's current one). Read this rather than
-        /// <c>Root.position</c>, which under a render origin is composed in float through the turned origin.
+        /// <c>Root.position</c>, which on a client is composed in float through the turned origin (D29).
         /// </summary>
         public Vector3 RenderPosition => _posed ? _renderPosition : Owner != null ? Owner.transform.position : Vector3.zero;
 
@@ -1305,7 +1289,6 @@ namespace Nebula
             CrossingPolicy = null;
             RenderAnchor = null;
             ContentAnchor = null;
-            _drawn.Clear();
             _drawing = false;
             SceneRenderOrigin.ResetForNewSession();
             Created = null;
@@ -1350,7 +1333,7 @@ namespace Nebula
             frame.Cluster.Scene = TakeScene(out bool ownsScene);
             frame.OwnsScene = ownsScene;
             // The pivot is the frame's top level and the root hangs under it at the identity: on a client the pivot
-            // carries the render pose about a render origin (D25) without the root ever being reparented.
+            // carries the drawn pose about the frame's origin (docs/frame-clusters.md D29).
             var pivot = new GameObject("Frame pivot: " + owner.ContainerId);
             if (frame.Cluster.Scene.IsValid()) SceneManager.MoveGameObjectToScene(pivot, frame.Cluster.Scene);
             else if (owner.gameObject.scene.IsValid() && pivot.scene != owner.gameObject.scene) SceneManager.MoveGameObjectToScene(pivot, owner.gameObject.scene);
@@ -1908,8 +1891,10 @@ namespace Nebula
         /// (<c>docs/frame-clusters.md</c> D1), from its exact frame-local point when it was placed with
         /// <see cref="PhysicsFrame.Attach(Transform, Double3, Quaternion)"/>. Frame-local coordinates do not change, so
         /// nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved
-        /// with it, and <see cref="PhysicsFrame.Shifted"/> reports the delta for anything else. Worker only: a client
-        /// renders every frame at its world pose.
+        /// with it, and <see cref="PhysicsFrame.Shifted"/> reports the delta for anything else. A client moves its own
+        /// origin as its render anchor travels (<c>docs/frame-clusters.md</c> D29); one moved here on a client is drawn
+        /// about the new origin, and moved again by the client's rule once the anchor is beyond
+        /// <see cref="OriginShiftThreshold"/> from it.
         /// </summary>
         public static void ShiftOrigin(PhysicsFrame frame, Vector3 origin) => ShiftOrigin(frame, Double3.From(origin));
 
@@ -1927,7 +1912,7 @@ namespace Nebula
         internal static void ShiftOrigin(FrameCluster cluster, Double3 origin)
         {
             var frame = cluster.Frame;
-            if (cluster.Root == null || !FrameCluster.MembersCarryOrigin) return;
+            if (cluster.Root == null) return;
             if (cluster.Origin == origin) return;
             var delta = (cluster.Origin - origin).ToVector3();
             var previous = Current;
@@ -1946,7 +1931,9 @@ namespace Nebula
                 BeginRebase();
                 cluster.Origin = origin;
                 cluster.MoveMembers(origin);
-                NetworkIdentity.ShiftFrameIn(frame.Owner, delta, frame.Clusters.Count > 1 ? cluster : null);
+                // A client's histories and buffers are container-local and its behaviours keep nothing in simulation space
+                // across frames that Nebula hands them, so only the frame hears of a client's shift (D29).
+                if (!RendersFrames) NetworkIdentity.ShiftFrameIn(frame.Owner, delta, frame.Clusters.Count > 1 ? cluster : null);
                 ContainerRegistry.RefreshCaches();
                 Physics.SyncTransforms();
                 for (int i = 0; i < _sleepers.Count; i++) if (_sleepers[i] != null) _sleepers[i].Sleep();
@@ -2244,8 +2231,8 @@ namespace Nebula
             var under = root != null ? frame.ClusterUnder(t) : null;
             if (under != null && t == under.Root)
             {
-                // The root's own origin is frame-local MemberOrigin: zero on a client, the floating origin on a worker,
-                // whose members carry it (docs/frame-clusters.md D1).
+                // The root's own origin is frame-local MemberOrigin: the floating origin, which the members carry on a
+                // worker and on a client alike (docs/frame-clusters.md D1, D29).
                 position = under.MemberOrigin;
                 rotation = Quaternion.identity;
                 scale = Vector3.one;
@@ -2312,26 +2299,26 @@ namespace Nebula
             }
         }
 
-        // ------------------------------------------------------------------------------------ client composition (D11, D25)
+        // ------------------------------------------------------------------------------------ client composition (D11, D29)
 
         /// <summary>
-        /// How far (metres) the render anchor may be from a frame's own origin, and later from its render origin,
-        /// before the frame is drawn about a render origin near the anchor (D25). Small, so that what the frame's turn
-        /// multiplies stays a few hundred metres long: a float rotation turns 2 km with a few tenths of a millimetre of
-        /// rounding. A ship's frame, with the anchor aboard, never needs one. <see cref="float.PositiveInfinity"/> turns
-        /// render origins off.
+        /// No longer used (NEB-509): a client's frame is drawn about its origin, which follows the render anchor by the
+        /// worker's rule (<see cref="OriginShiftThreshold"/>, <c>docs/frame-clusters.md</c> D29). Setting it does nothing.
         /// </summary>
+        [Obsolete("A client's frame is drawn about its origin, which follows the render anchor by OriginShiftThreshold (docs/frame-clusters.md D29). This does nothing.")]
         public static float RenderOriginThreshold = 256f;
 
-        /// <summary>The grid a render origin snaps to (metres), so it moves only as the anchor travels.</summary>
+        /// <summary>No longer used (NEB-509): see <see cref="OriginShiftStep"/>. Setting it does nothing.</summary>
+        [Obsolete("A client's frame is drawn about its origin, which snaps to OriginShiftStep (docs/frame-clusters.md D29). This does nothing.")]
         public static float RenderOriginStep = 128f;
 
         /// <summary>
-        /// What frames are drawn about on a client (D25): a frame whose content is drawn far from its own origin is
-        /// posed about a point near this transform, so what is near it is composed without rounding through the frame's
-        /// turn times a far offset. Set it to the camera when the camera can be far from the content anchor; null (the
-        /// default) uses the client's content anchor (<c>NebulaClient.ActiveContentAnchor</c>: the local pawn, or
-        /// whatever <c>NebulaClient.SetContentAnchor</c> was given).
+        /// What a client keeps each frame's origin near (<c>docs/frame-clusters.md</c> D29): once this transform is more
+        /// than <see cref="OriginShiftThreshold"/> from a frame's origin, and inside the frame's container, the origin
+        /// moves to it, snapped to <see cref="OriginShiftStep"/>, and the frame's members are posed again about it, so
+        /// what is near it is drawn and predicted without rounding through a far offset. Set it to the camera when the
+        /// camera can be far from the content anchor; null (the default) uses the client's content anchor
+        /// (<c>NebulaClient.ActiveContentAnchor</c>: the local pawn, or whatever <c>NebulaClient.SetContentAnchor</c> was given).
         /// </summary>
         public static Transform RenderAnchor { get; set; }
 
@@ -2341,11 +2328,11 @@ namespace Nebula
         private static Transform ActiveRenderAnchor => RenderAnchor != null ? RenderAnchor : ContentAnchor;
 
         /// <summary>
-        /// Client: put every frame root at its frame's world pose, outermost frames first, so the camera sees one
-        /// world. Called by <see cref="NebulaClient"/> every rendered frame after remote entities were interpolated,
-        /// and after every origin shift of the scope (<c>RuntimeGrid.ShiftOrigin</c>, <c>RuntimeGrid.ShiftOriginTo</c>),
-        /// so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is
-        /// left at its simulation pose. A frame drawn far from its own origin is posed about a render origin (D25).
+        /// Client: put every frame at its world pose, outermost frames first, so the camera sees one world. Called by
+        /// <see cref="NebulaClient"/> every rendered frame after remote entities were interpolated, and after every origin
+        /// shift of the scope (<c>RuntimeGrid.ShiftOrigin</c>, <c>RuntimeGrid.ShiftOriginTo</c>), so what stands in a
+        /// frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation
+        /// pose. Each frame's origin first follows the render anchor (<see cref="RenderAnchor"/>, D29).
         /// </summary>
         public static void PoseForRender()
         {
@@ -2369,11 +2356,11 @@ namespace Nebula
         }
 
         /// <summary>
-        /// Pose one frame for drawing (D11, D25). With a render origin O, the pivot goes to (T + R(S O), R, S), worked
-        /// out in double, and the root hangs under it at (-O, identity): composed from the leaf up, a child's
-        /// frame-local offset meets -O first, where the two cancel exactly, and only the small difference is turned.
-        /// The root's world pose is still (T, R) to float precision; <see cref="PhysicsFrame.RenderPosition"/> holds it
-        /// exactly. With no render origin the pivot is at (T, R, S) and the root at the identity under it.
+        /// Pose one frame for drawing (D11, D29). Its origin C first follows the render anchor
+        /// (<see cref="FollowAnchor"/>). The members carry C, as a worker's do, so the root stays at the identity and the
+        /// pivot alone goes to (T + R(S C), R, S), worked out in double: every offset Unity composes under the pivot is
+        /// a member's few hundred metres from C, never the frame's 200 km. The root's world pose is still (T, R) to float
+        /// precision; <see cref="PhysicsFrame.RenderPosition"/> holds it exactly.
         /// A transform already at its pose is not written (NEB-445): any write, even of the same value, marks every
         /// collider under it as moved, and the next <see cref="Physics.SyncTransforms"/> then rewrites all of them.
         /// </summary>
@@ -2390,19 +2377,18 @@ namespace Nebula
             frame._renderRotation = rotation;
             frame._renderScale = scale;
             frame._posed = true;
+            FollowAnchor(frame);
+            var origin = frame.Cluster.Origin;
+            frame._pivotScene = origin == Double3.Zero ? precise : frame.LocalToRenderPrecise(origin);
             var pivot = frame.Pivot;
             if (pivot == null || frame.Cluster.Root.parent != pivot)
             {
-                // A root someone else reparented: posed directly, as before render origins.
-                frame.RenderOrigin = Vector3.zero;
-                SetPose(frame.Cluster.Root, position, rotation, scale);
+                // A root someone else reparented: posed directly, at the pivot's pose.
+                SetPose(frame.Cluster.Root, frame._pivotScene.ToVector3(), rotation, scale);
                 return;
             }
-            var origin = RenderOriginOf(frame);
-            frame.RenderOrigin = origin;
-            frame._pivotScene = origin == Vector3.zero ? precise : frame.LocalToRenderPrecise(Double3.From(origin));
             SetPose(pivot, frame._pivotScene.ToVector3(), rotation, scale);
-            SetLocalPose(frame.Cluster.Root, frame.RenderRootPosition, Quaternion.identity, Vector3.one);
+            SetLocalPose(frame.Cluster.Root, Vector3.zero, Quaternion.identity, Vector3.one);
         }
 
         /// <summary>
@@ -2425,30 +2411,45 @@ namespace Nebula
         }
 
         /// <summary>
-        /// Where <paramref name="frame"/> is drawn about (D25), its render pose already taken: zero when render origins
-        /// are off for it or the anchor is within <see cref="RenderOriginThreshold"/> of the frame's own origin; else the
-        /// current render origin while the anchor is within the threshold of it, and the anchor's frame-local position
-        /// snapped to <see cref="RenderOriginStep"/> once it is not. No anchor, or one inside a frame that is
-        /// simulating (whose position is not a drawn one), keeps the current origin.
+        /// Client: move <paramref name="frame"/>'s origin to follow the render anchor (D29), by the worker's rule
+        /// (<see cref="NextOrigin(PhysicsFrame, Double3, out Double3)"/>): once the anchor is more than
+        /// <see cref="OriginShiftThreshold"/> from the origin, the origin moves to it, snapped to
+        /// <see cref="OriginShiftStep"/>, and the members are posed again about it (<see cref="ShiftOrigin(FrameCluster, Double3)"/>).
+        /// The anchor is read in the frame's own coordinates: composed from the local poses when it stands under the
+        /// frame's root, through the frame's drawn pose otherwise (a crew member in a ship's frame on the planet). One
+        /// outside the frame's container (a camera in orbit around a planet's frame) moves nothing: what it sees of the
+        /// frame is far enough away that a float's spacing at the origin does not show. Nor does an anchor inside a frame
+        /// that is simulating, whose position is not a drawn one. With <see cref="PhysicsFrame.UseRenderOrigin"/> off the
+        /// origin goes back to the frame's own.
         /// </summary>
-        private static Vector3 RenderOriginOf(PhysicsFrame frame)
+        private static void FollowAnchor(PhysicsFrame frame)
         {
-            float threshold = RenderOriginThreshold;
-            if (!frame.UseRenderOrigin || float.IsNaN(threshold) || float.IsInfinity(threshold)) return Vector3.zero;
+            var cluster = frame.Cluster;
+            if (!frame.UseRenderOrigin)
+            {
+                if (cluster.Origin != Double3.Zero) ShiftOrigin(cluster, Double3.Zero);
+                return;
+            }
             var anchor = ActiveRenderAnchor;
-            if (anchor == null) return frame.RenderOrigin;
-            Vector3 local;
-            if (IsUnder(anchor, frame.Cluster.Root))
-                local = frame.FromMember(frame.Cluster.Root.InverseTransformPoint(anchor.position)); // frame-local at either pose of the root
-            else if (_simulating != null && _simulating.Cluster.Root != null && IsUnder(anchor, _simulating.Cluster.Root))
-                return frame.RenderOrigin;
+            if (anchor == null) return;
+            Double3 local;
+            if (IsUnder(anchor, cluster.Root)) local = frame.PointOf(anchor, Vector3.zero);
+            else if (_simulating != null && _simulating.Cluster.Root != null && IsUnder(anchor, _simulating.Cluster.Root)) return;
             else
-                local = frame.RenderToLocal(anchor.position);
-            if (local.magnitude <= threshold) return Vector3.zero;
-            var current = frame.RenderOrigin;
-            if ((local - current).magnitude <= threshold) return current;
-            float step = Mathf.Max(1f, RenderOriginStep);
-            return new Vector3(Mathf.Round(local.x / step) * step, Mathf.Round(local.y / step) * step, Mathf.Round(local.z / step) * step);
+            {
+                local = frame.RenderToLocalPrecise(Double3.From(anchor.position));
+                if (!Inside(frame.Owner, local)) return;
+            }
+            if (NextOrigin(frame, local, out var origin)) ShiftOrigin(cluster, origin);
+        }
+
+        /// <summary>Whether a frame-local point is inside the frame's container (its size about its centre; an unsized container holds everything).</summary>
+        private static bool Inside(Container owner, Double3 local)
+        {
+            var size = owner.Size;
+            if (size.x <= 0f || size.y <= 0f || size.z <= 0f) return true;
+            var c = owner.Center;
+            return Math.Abs(local.X - c.x) <= size.x * 0.5 && Math.Abs(local.Y - c.y) <= size.y * 0.5 && Math.Abs(local.Z - c.z) <= size.z * 0.5;
         }
 
         internal static bool IsUnder(Transform t, Transform root)
@@ -2518,29 +2519,18 @@ namespace Nebula
             return p;
         }
 
-        // ---- drawing: the render origin on the root's children (D25)
+        // ---- drawing (D25, D29)
 
         /// <summary>
-        /// While cameras draw, a frame drawn about a render origin has its -O moved from its root down to the root's
-        /// direct children (D25): the root at zero under the pivot, each child at its own offset less O. Unity composes
-        /// a pose from the leaf up, so with -O on the root, a body moving in a chunk 200 km out added its offset to the
-        /// chunk's in float before -O was met, and rounded by a centimetre, differently every frame. With the children
-        /// shifted, every sum stays a few hundred metres long. Everything is put back exactly when drawing ends, so no
-        /// game code, and nothing Nebula reads (interpolation, prediction, the wire), sees the shifted poses. On by
-        /// default; turn it off if your game draws outside Unity's camera callbacks.
+        /// No longer used (NEB-509): a client's frame members carry the frame's origin, as a worker's do, so nothing is
+        /// moved under a frame while cameras draw (<c>docs/frame-clusters.md</c> D29). Setting it does nothing.
         /// </summary>
+        [Obsolete("A client's frame members carry the frame's origin, so nothing under a frame moves while cameras draw (docs/frame-clusters.md D29). This does nothing.")]
         public static bool ShiftChildrenWhileDrawing = true;
 
-        private struct Drawn
-        {
-            public Transform Transform;
-            public Vector3 Local;
-        }
-
-        private static readonly List<Drawn> _drawn = new List<Drawn>();
         private static bool _drawing, _hooked;
 
-        /// <summary>Whether the frames' children are shifted for drawing right now (<see cref="ShiftChildrenWhileDrawing"/>).</summary>
+        /// <summary>Whether cameras are drawing right now: the scene's render origin and the drawn scopes hold (between <see cref="BeginDrawing()"/> and <see cref="EndDrawing"/>).</summary>
         internal static bool Drawing => _drawing;
 
         /// <summary>Whether the camera callbacks that move frames and the scene for drawing are installed.</summary>
@@ -2575,14 +2565,14 @@ namespace Nebula
         private static void OnPostRender(Camera camera) => EndDrawing();
 
         /// <summary>
-        /// Move each drawn frame's -O from its root to its children (<see cref="ShiftChildrenWhileDrawing"/>). Called as
-        /// cameras start drawing; does nothing when already done, on a worker, or for a frame that is simulating.
+        /// Cameras start drawing: a frame held at its simulation pose goes back to its drawn pose, and the drawn scopes
+        /// are posed (portals D41). Nothing under a frame moves (D29). Does nothing when already drawing or on a worker.
         /// </summary>
         internal static void BeginDrawing() => BeginDrawing(null);
 
         /// <summary>
-        /// <see cref="BeginDrawing()"/> for <paramref name="cameras"/>, then the scene's render origin
-        /// (<see cref="SceneRenderOrigin"/>) about the camera that leads them.
+        /// <see cref="BeginDrawing()"/> for <paramref name="cameras"/>, with the scene's render origin
+        /// (<see cref="SceneRenderOrigin"/>) about the camera that leads them first.
         /// </summary>
         internal static void BeginDrawing(IReadOnlyList<Camera> cameras)
         {
@@ -2595,7 +2585,6 @@ namespace Nebula
             // The scene first, so a game placing its camera in SceneRenderOrigin.Shifted still reads frame-local poses.
             bool withCameras = cameras != null && cameras.Count > 0;
             if (withCameras) SceneRenderOrigin.Begin(cameras, Frames, _simulating);
-            if (ShiftChildrenWhileDrawing) ShiftChildren();
             // Every drawn scope that is not the anchor posed against it, and the cameras when the view is not the anchor (portals D41).
             DrawnScopes.Begin(cameras, SceneRenderOrigin.Offset);
             if (withCameras) SceneRenderOrigin.RaiseDrawing();
@@ -2603,41 +2592,13 @@ namespace Nebula
 
         private static readonly Camera[] OneCamera = new Camera[1];
 
-        private static void ShiftChildren()
-        {
-            for (int i = 0; i < Frames.Count; i++)
-            {
-                var frame = Frames[i];
-                var root = frame.Cluster.Root;
-                if (frame == _simulating || root == null || frame.Pivot == null || root.parent != frame.Pivot) continue;
-                // The root's drawn offset under the pivot: -O, less what its children already carry (a frame shifted by a
-                // worker in this process, docs/frame-clusters.md D1).
-                var offset = frame.RenderRootPosition;
-                if (offset == Vector3.zero) continue;
-                if (!root.localPosition.Equals(offset)) continue; // not at the pose PoseForRender gave it: leave it alone
-                _drawn.Add(new Drawn { Transform = root, Local = root.localPosition });
-                for (int c = 0; c < root.childCount; c++)
-                {
-                    var child = root.GetChild(c);
-                    var local = child.localPosition;
-                    _drawn.Add(new Drawn { Transform = child, Local = local });
-                    // Two floats this close subtract exactly: the child's far offset and O.
-                    child.localPosition = local + offset;
-                }
-                root.localPosition = Vector3.zero;
-            }
-        }
-
-        /// <summary>Put every root and child <see cref="BeginDrawing"/> moved back exactly. Called as cameras finish drawing.</summary>
+        /// <summary>Put back exactly everything <see cref="BeginDrawing()"/> moved (the drawn scopes, the scene). Called as cameras finish drawing.</summary>
         internal static void EndDrawing()
         {
             if (!_drawing) return;
             using var marker = NebulaMarkers.DrawEnd.Auto();
             _drawing = false;
             DrawnScopes.End();
-            for (int i = _drawn.Count - 1; i >= 0; i--)
-                if (_drawn[i].Transform != null) _drawn[i].Transform.localPosition = _drawn[i].Local;
-            _drawn.Clear();
             SceneRenderOrigin.End();
             OneCamera[0] = null;
         }
@@ -2649,10 +2610,11 @@ namespace Nebula
         internal static Double3 Rotate(Quaternion q, Double3 v) => PortalGeometry.Rotate(q, v);
 
         /// <summary>
-        /// Client: put <paramref name="space"/>'s frame root at its simulation pose for a prediction step, so the
-        /// predicted pawn simulates exactly as its worker does (D11): the identity less the frame's floating origin.
-        /// Pair with <see cref="EndSimulation()"/>. <see cref="BeginSimulation(Container, Transform)"/> first moves that
-        /// origin near what is predicted.
+        /// Client: put <paramref name="space"/>'s frame at its simulation pose for a prediction step, so the predicted
+        /// pawn simulates exactly as its worker does (D11): the pivot at the identity, the root at the identity under
+        /// it, the members about the frame's floating origin as they always are (D29). Pair with
+        /// <see cref="EndSimulation()"/>. <see cref="BeginSimulation(Container, Transform)"/> first moves that origin near
+        /// what is predicted.
         /// </summary>
         public static void BeginSimulation(Container space) => BeginSimulation(space, null);
 
@@ -2662,12 +2624,13 @@ namespace Nebula
         /// <see cref="NextOrigin"/>). A worker holds what it simulates far out in a large frame (a planet's ground, a
         /// few hundred kilometres from its centre) about an origin near it; at the frame's own coordinates floats are a
         /// centimetre or more apart, and a client predicting there drifted from its worker by centimetres every replay.
-        /// The origin moves on the client's frame alone: nothing the client records is in simulation space (predicted
-        /// history is container-local), so nothing is shifted and <see cref="PhysicsFrame.Shifted"/> is not raised.
-        /// The frame's pivot goes to the identity first, so the root's simulation pose is set exactly, never through a
-        /// turned render origin (D25).
+        /// The origin moves on the client's frame alone, as the worker's does (<see cref="ShiftOrigin(PhysicsFrame, Double3)"/>:
+        /// the members are posed again about it and <see cref="PhysicsFrame.Shifted"/> is raised); what the client records
+        /// is container-local, so no history moves, and <see cref="NetworkBehaviour.OnOriginShifted"/> is not raised. The
+        /// origin is usually already near what is predicted: drawing keeps it near the render anchor (D29). The pivot goes
+        /// to the identity, so the members' simulation poses are exact.
         /// <para>
-        /// Moving a frame's root moves every collider under it, and the sync that follows rewrites each one, so its cost
+        /// Moving a frame's pivot moves every collider under it, and the sync that follows rewrites each one, so its cost
         /// grows with everything loaded in the frame (NEB-445). A frame still at its simulation pose for the same origin,
         /// held there by <see cref="EndSimulation(bool)"/>, is not moved again; nor is any transform already where it goes.
         /// </para>
@@ -2686,13 +2649,14 @@ namespace Nebula
                 Physics.SyncTransforms();
                 return;
             }
-            if (predicted != null && NextOrigin(frame, LocalPositionIn(frame, predicted), out var origin)) frame.Cluster.Origin = origin;
             if (frame.Pivot != null && frame.Cluster.Root.parent == frame.Pivot)
             {
                 SetPose(frame.Pivot, Vector3.zero, Quaternion.identity, Vector3.one);
-                SetLocalPose(frame.Cluster.Root, frame.SimulationRootPosition, Quaternion.identity, Vector3.one);
+                SetLocalPose(frame.Cluster.Root, Vector3.zero, Quaternion.identity, Vector3.one);
             }
-            else SetPose(frame.Cluster.Root, frame.SimulationRootPosition, Quaternion.identity, Vector3.one);
+            else SetPose(frame.Cluster.Root, Vector3.zero, Quaternion.identity, Vector3.one);
+            // At the simulation pose already, so the shift's own sync is the step's.
+            if (predicted != null && frame.UseRenderOrigin && NextOrigin(frame, LocalPositionIn(frame, predicted), out var origin)) ShiftOrigin(frame.Cluster, origin);
             Physics.SyncTransforms();
         }
 

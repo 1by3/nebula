@@ -40,8 +40,9 @@ namespace Nebula
         /// <summary>The fixed step's prediction of the local pawn and what it drives.</summary>
         public static readonly ProfilerMarker ClientPredict = new ProfilerMarker("nebula.client.predict");
         /// <summary>
-        /// A client's cameras starting to draw: the scene and the physics frames moved to their drawn poses, and the game's
-        /// <c>SceneRenderOrigin.Shifted</c> and <c>Drawing</c> handlers (<c>docs/container-tree.md</c> D25).
+        /// A client's cameras starting to draw: the scene moved near the camera, the drawn scopes posed, and the game's
+        /// <c>SceneRenderOrigin.Shifted</c> and <c>Drawing</c> handlers (<c>docs/container-tree.md</c> D25). Nothing under
+        /// a physics frame moves (<c>docs/frame-clusters.md</c> D29).
         /// </summary>
         public static readonly ProfilerMarker DrawBegin = new ProfilerMarker("nebula.draw.begin");
         /// <summary>A client's cameras done drawing: the game's <c>SceneRenderOrigin.Restoring</c> handlers, and everything <see cref="DrawBegin"/> moved put back.</summary>

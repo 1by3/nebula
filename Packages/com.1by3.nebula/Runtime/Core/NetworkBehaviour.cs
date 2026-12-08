@@ -63,7 +63,8 @@ namespace Nebula
         /// <summary>
         /// Partitioned worlds: the floating origin moved by <paramref name="delta"/>. The transform was moved with
         /// its container; add the delta to any frame position this behaviour caches itself (a target, a path, a
-        /// history buffer). Not called in single-scene games.
+        /// history buffer). Called on a worker only: a client moving a frame's origin as its render anchor travels raises
+        /// <see cref="PhysicsFrame.Shifted"/> instead (<c>docs/frame-clusters.md</c> D29). Not called in single-scene games.
         /// </summary>
         public virtual void OnOriginShifted(Vector3 delta) { }
 
