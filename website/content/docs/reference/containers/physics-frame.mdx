@@ -21,7 +21,15 @@ The frame is simulated in [`Clusters`](#clusters) (one for now, `docs/frame-clus
 public IReadOnlyList<FrameCluster> Clusters { get; }
 ```
 
-The clusters the frame is simulated in (`docs/frame-clusters.md`). Exactly one for now.
+The clusters the frame is simulated in (`docs/frame-clusters.md`): one on a client and for any frame whose contents stay within [`ClusterReach`](#clusterreach) of each other; one for each far-apart group on a worker.
+
+### ClusterReach [#clusterreach]
+
+```csharp
+public float ClusterReach { get; set; } = 2048f;
+```
+
+The size of a cell of the cluster grid, in metres (`docs/frame-clusters.md` D3): two members closer than this are always simulated in the same cluster, and so in the same physics scene. Set it to the longest physical interaction in the frame: the longest ray cast, lag-compensated shot or physics sensor sweep. Clusters merge as soon as their cells touch and split only when two empty cells lie between their parts (D4). Default 2,048 m. A frame smaller than this never has a second cluster.
 
 ### Owner [#owner]
 
@@ -45,7 +53,7 @@ The frame root: every entity and fixed child container inside the frame hangs un
 public Scene Scene { get; }
 ```
 
-The Unity scene the frame simulates in; invalid in the Editor outside play mode without a test scene factory.
+The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a test scene factory.
 
 ### PhysicsScene [#physicsscene]
 
@@ -129,6 +137,14 @@ The frame's scale as drawn (see [`RenderPosition`](#renderposition)): the carrie
 
 ## Events
 
+### ClusterChanged [#clusterchanged]
+
+```csharp
+public event Action<FrameCluster, FrameCluster> ClusterChanged;
+```
+
+Raised on a worker after members of this frame moved from one cluster to another (a merge, a split, or a member placed far away), with the cluster they left and the one they joined. Whatever moved changed physics scene and simulation space; Nebula has already shifted the moved entities' pose history and called [`NetworkBehaviour.OnOriginShifted`](/docs/reference/core/network-behaviour#onoriginshifted) and [`NetworkBehaviour.OnPhysicsSceneChanged`](/docs/reference/core/network-behaviour#onphysicsscenechanged) on them.
+
 ### Shifted [#shifted]
 
 ```csharp
@@ -138,6 +154,22 @@ public event Action<Vector3> Shifted;
 Raised after this frame's origin moved: the delta every cached simulation-space position of this frame gets (pose history, interpolation buffers and game caches are moved by Nebula for its own entities).
 
 ## Methods
+
+### ClusterOf [#clusterof]
+
+```csharp
+public FrameCluster ClusterOf(Component c);
+```
+
+The cluster `c` is simulated in, in this frame: the cluster it hangs under, or for something in a frame inside this one (a crate in a ship standing on a planet), the cluster its outermost carrier in this frame hangs under. Null when it is not in this frame.
+
+### ClusterAt [#clusterat]
+
+```csharp
+public FrameCluster ClusterAt(Double3 frameLocal);
+```
+
+The cluster that owns the cell (a cube of [`ClusterReach`](#clusterreach)) holding the frame-local point `frameLocal`, else one that owns a cell touching it; null when no cluster is near it. What a new member placed there joins.
 
 ### LocalToSimulation [#localtosimulation]
 
@@ -179,7 +211,7 @@ public void Attach(Transform t, Double3 frameLocal, Quaternion localRotation);
 public void Attach(Transform t, Double3 frameLocal);
 ```
 
-Put `t` in this frame at the frame-local point `frameLocal`, turned by `localRotation` in the frame's axes: it is parented under the frame's root (and moved into the frame's scene first when it is in another), as a member of the frame's cluster, and moves with it. This is what a game uses to put content into a frame, instead of parenting under [`Root`](#root) and writing a frame-local `localPosition`, which is right only while the frame's origin is zero (a ship's frame): on a worker the root's direct children carry the floating origin (`docs/frame-clusters.md` D1). The point is kept exactly, so an origin shift puts `t` back at it and [`LocalOf`](#localof) reads it back exactly, as long as nothing else has moved `t` since.
+Put `t` in this frame at the frame-local point `frameLocal`, turned by `localRotation` in the frame's axes: it is parented under the frame's root (and moved into the frame's scene first when it is in another), as a member of the cluster that holds that place, and moves with it. This is what a game uses to put content into a frame, instead of parenting under [`Root`](#root) and writing a frame-local `localPosition`, which is right only while the frame's origin is zero (a ship's frame): on a worker the root's direct children carry the floating origin (`docs/frame-clusters.md` D1). The point is kept exactly, so an origin shift puts `t` back at it and [`LocalOf`](#localof) reads it back exactly, as long as nothing else has moved `t` since.
 
 | Parameter | Description |
 | --- | --- |

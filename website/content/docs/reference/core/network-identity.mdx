@@ -509,6 +509,22 @@ public uint NewestAvailableTick { get; }
 
 The newest tick [`StateAt`](#stateat) can answer for, or 0 when nothing is recorded.
 
+### ChangedClusterAtTick [#changedclusterattick]
+
+```csharp
+public uint ChangedClusterAtTick { get; }
+```
+
+The worker tick at which this entity last moved from one cluster of its frame to another (`docs/frame-clusters.md` D10): its bodies changed physics scene, and Unity reports their contacts again on the next step. Meaningful once [`HasChangedCluster`](#haschangedcluster) is true; [`PhysicsFrames.IsReentry`](/docs/reference/containers/physics-frames#isreentry) reads it.
+
+### HasChangedCluster [#haschangedcluster]
+
+```csharp
+public bool HasChangedCluster { get; }
+```
+
+Whether this entity has ever changed cluster on this process ([`ChangedClusterAtTick`](#changedclusterattick)).
+
 ### HasMaps [#hasmaps]
 
 ```csharp

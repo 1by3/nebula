@@ -344,6 +344,66 @@ hash is per frame, in frame-local coordinates, so it does not care which cluster
 `PointOf` and `LocalOf` find the root by walking up from the transform; with several roots they must find which
 cluster's root a transform hangs under.
 
+## 8b. As built (M2, NEB-505 and NEB-506)
+
+§2, §3 and §5 are built on the worker, with the rules above. What differs, and why:
+
+- **A member container occupies every cell its box overlaps**, not only its centre's (at most 4,096 cells; a larger
+  box occupies only its centre's). A planet's leased octants, 10 km boxes whose centres are 10 km apart, touch along
+  their faces; hashed by their centres they fell into eight clusters, and a ship crossing from one octant into the
+  next changed physics scene where two members touch. D3's guarantee ("two members closer than `ClusterReach` share a
+  cluster") holds for a box only if the box's cells count. A runtime container gets its size after it is placed, so
+  the registry asks the frame again once it has one (`FitMember`).
+- **A cluster's origin follows its authoritative entities when it has any**, the members' bounds otherwise, and this
+  step runs every tick, between passes too; only the regrouping waits for the pass. Before clusters the origin
+  followed what the worker simulated, every tick, and a member container (an octant) holds entities kilometres from
+  its own position. The bounds, not the mean, as §2 says.
+- **The primary cluster** (what the frame-wide members answer for with no current cluster) has the most authoritative
+  entities, then the most entities, then the most members. It is counted again on the first ask after a worker tick,
+  after a cluster is added or members move, and after an entity enters or leaves one of the frame's containers: a
+  test or a tool that spawns an entity and at once converts through the frame gets the entity's cluster.
+- **A member alone in its cluster joins the cluster beside it when it is placed there**, not at the next pass; it
+  still keeps its own cluster while nothing is near. Merging is the same test either way (touching cells).
+- **Cluster 0 is never released**: it holds the frame's pivot in its scene. It may be empty, or hold a lone far member
+  while the content is in another cluster.
+- **No physics scenes, no second cluster.** A frame on a process that cannot take a scene (outside play mode without a
+  `SceneFactory`, or a client) keeps one cluster whatever its size: precision there is what it was before M2.
+- **Pose history entries are tagged with their cluster.** An origin shift moves only that cluster's entries; a cluster
+  change shifts and retags the entity's own. `HistoryRewind` rewinds only the entities of the query's cluster.
+- **Re-entry.** `PhysicsFrames.IsReentry` is true on the tick of a cluster change and the tick after it (Unity raises
+  `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body changes scene).
+- **`ClusterChanged`** is `(from, to)`, raised once per source cluster after a batch has moved.
+- **A frame's copies** (a portal's proxies, a floor's copy) stay individual members, placed in the cluster that owns
+  their place; they are not grouped with what they copy.
+
+Measured (`ConformanceFrameClusterPassTests`, scenario 82): two crates on ground 204.8 km either side of a 500 km
+planet's centre each sit 0.5 m from their own cluster's origin, sleep by tick 25, and move 0.0000 mm in 5 s (before
+M2 the far one never slept); a body flown from one group to another 20 km away changes cluster 3 times (1 merge, 3,077
+m from the other group's nearest member at a reach of 2,048 m; 2 splits) with a worst frame-local step error of
+0.163 mm, no unreported jump, and no woken sleeper; a ship changing cluster at 300 m/s keeps its frame velocity to
+0.0074 m/s. The pass over 5,000 members in 199 clusters costs 7.2 ms (12.6 ms the first time) on a development
+machine: affordable every 8 ticks for a test of that size, too much for a busy worker; the regrouping is not yet
+skipped when no member changed cell.
+
+**For M3:** `Near` and `Offset` can be built on `ClusterOf`, `ClusterAt` and `Current`. The ambiguity warning belongs
+where the frame-wide members fall back to the primary cluster while the frame has several
+(`PhysicsFrame.Cluster` with no current cluster). The user guide must say what a game changes (below). Skipping the
+regrouping when no member changed cell is the obvious cost cut.
+
+**What a game must change for M2:**
+
+- Put content into a frame with `PhysicsFrame.Attach` (or under `Container.ContentRootAt` for something placed by
+  where it is), not by parenting under `frame.Root` and writing a position.
+- Read a body's `PhysicsScene` from its own scene, or refresh a cached one in `NetworkBehaviour.OnPhysicsSceneChanged`.
+- Ignore `OnTriggerEnter` and `OnCollisionEnter` while `PhysicsFrames.IsReentry` is true.
+- Outside an entity's callbacks, convert through the cluster of the thing converted (`ClusterOf`): writing
+  `transform.position = frame.LocalToSimulation(p)` for an object in another cluster than the primary one puts it in
+  the wrong place. Several of Nebula's own tests did this and were changed.
+- `RuntimeGrid`'s host offset and `Shifted` answer for the current cluster.
+
+A behaviour that works only on its own entity and things near it needs no change: Nebula sets the current cluster
+around every callback it makes for an entity on a worker.
+
 ## 9. Unity facts (from the spike)
 
 Unity 6000.6.0f1, PlayMode, batch mode, `Physics.simulationMode = Script`, dt 1/30 s, three runs within 5% of each

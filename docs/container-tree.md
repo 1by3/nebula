@@ -137,7 +137,11 @@ carriers moved with their chunks, and an origin rule run later in the same frame
 where the shift put it, not a whole shift away. A large frame is posed about a render origin (D25). Around the prediction step and a
 reconcile replay, the local pawn's frame root is put back at the identity pose (`BeginSimulation`/`EndSimulation`),
 so a predicted pawn simulates exactly as its worker does. The contract for game code: **`NetworkTick` runs in
-simulation space; `Update`, `LateUpdate` and rendering see render space.** `NetworkIdentity.Space`, `ToScope`,
+the simulation space of the entity's cluster (`docs/frame-clusters.md` §4); `Update`, `LateUpdate` and rendering see
+render space.** A worker simulates far-apart parts of one large frame in separate clusters, each with its own scene
+and origin, and names the entity's cluster as `PhysicsFrames.Current` around every callback it makes for it, so a
+frame's `Root`, `Scene`, `Origin` and conversions answer for that cluster; a simulation-space `Vector3` means something
+only together with the cluster it was read in. `NetworkIdentity.Space`, `ToScope`,
 `FromScope`, `PlaceInScope`, `PhysicsFrames.Convert`, `ConvertVelocity` and `InSimulationPose` convert explicitly.
 `NetworkIdentity.SetContainer` converts pose and velocity itself when an entity changes space on a worker (never on
 a first placement, whose pose is taken in the container's space, and never on a client, whose frames are posed).
@@ -157,9 +161,10 @@ Each copy is kept at its source's pose relative to the owner and enabled with it
 outer scene. `PhysicsFrames.SourceOf(collider)` maps a copy back to its source, for game code that looks for
 components on what a raycast hit.
 
-**D13 Scenes are pooled.** A released frame's scene is kept while it is empty and the pool is under
-`PhysicsFrames.PoolSize` (8). `InstanceScenes` (one scene per private scope) keeps its API; a frame inside a private
-scope gets its own scene like any other. A worker steps every frame scene after its tick (`PhysicsFrames.Simulate`).
+**D13 Scenes are pooled.** A released frame's scene, or a released cluster's (`docs/frame-clusters.md`), is kept
+while it is empty and the pool is under `PhysicsFrames.PoolSize` (32, raised from 8 for clusters). `InstanceScenes`
+(one scene per private scope) keeps its API; a frame inside a private scope gets its own scene like any other. A
+worker steps every cluster's scene of every frame after its tick (`PhysicsFrames.Simulate`).
 
 **D14 Frame state is readable everywhere.** `PhysicsFrame.State` (`PhysicsFrameState`: position, rotation, velocity,
 angular velocity, acceleration in the space around the frame; `LocalAcceleration`, `LocalAngularVelocity`,
@@ -202,7 +207,10 @@ every crossing and answers `Allow`, `Veto` (the entity stays in its container; t
 `Defer` (ask again next tick). A throwing policy allows. The default allows everything.
 
 **D17 Hard edge, by design.** An entity belongs to exactly one frame and switches at the hysteresis threshold. A ship
-half inside a hangar is either in the hangar's frame or not. Raycasts do not pass between frames.
+half inside a hangar is either in the hangar's frame or not. Raycasts do not pass between frames. Within one frame on a
+worker, an entity is in one cluster at a time; clusters are at least one empty `ClusterReach` cell apart, so nothing
+in contact or within reach is ever split between two (`docs/frame-clusters.md` D3, D4), and a raycast in a cluster
+reaches everything within `ClusterReach` of where it starts.
 
 **D25 A client draws a large frame about a render origin near its camera.** A frame's root hangs under a
 pivot, the frame's top level. On a worker, and on a client while the frame simulates, the pivot stays at the identity.
@@ -322,9 +330,11 @@ cached history and interpolation of the frame's entities (`NetworkIdentity.Shift
 `PhysicsFrame.Shifted` with the same delta as before. A client keeps the old layout (the root at minus the origin while
 it predicts, members at their frame-local positions, D2 there). Read a pose in a frame with `PhysicsFrame.LocalOf` or
 `NetworkIdentity.FramePosition` and put something into one with `PhysicsFrame.Attach`: under the root, `localPosition`
-is frame-local only while the origin is zero. Each worker calls `AutoShift` every tick: when
-the mean position of what it simulates in a frame is farther than `OriginShiftThreshold` (2,048 m) from the origin,
-the origin moves there, snapped to `OriginShiftStep` (1,024 m). Container-local coordinates, the wire and region
+is frame-local only while the origin is zero. A worker holds the origin per cluster (`docs/frame-clusters.md`, M2):
+every `PhysicsFrames.ClusterPassTicks` (8) ticks its cluster pass groups each frame's members into clusters and, when
+the centre of a cluster's members' bounds is farther than `OriginShiftThreshold` (2,048 m) from its origin, moves the
+origin there, snapped to `OriginShiftStep` (1,024 m). (Before M2, `AutoShift` moved the one origin to the mean of the
+entities the worker simulated in the frame.) `ShiftOrigin(frame, v)` shifts the current cluster. Container-local coordinates, the wire and region
 keys do not change (`SimulationToLocal`, `LocalToSimulation`, and every conversion take the root offset off). The
 public world and scoped chunk grids keep `ScopeFrames`; clients never shift frames, since they render them posed.
 A scope's own shift leaves a frame's simulation space alone: an entity inside a frame keeps its pose, its behaviours

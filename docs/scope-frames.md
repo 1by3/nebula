@@ -290,7 +290,9 @@ container with large local coordinates (a planet 500 km across), wherever its sc
   filed from a position composed in double (NEB-431: a portal's window decides on it, and a float is 8 m apart 10^8 m out).
 
 Scenario 45 (`ConformanceFramePrecisionTests`) pins these numbers. A scope held by one worker where players are far
-apart on one very large planet is still the existing single-frame trade-off, and the answer to it is more workers, not more frames.
+apart on one very large planet no longer costs precision: the worker simulates each group of things near each other in
+a cluster of its own, with its own physics scene and floating origin (`docs/frame-clusters.md`, M2, NEB-505), so how
+far apart one worker's players are never forces worker count.
 
 ## 8. Known gaps, for later
 

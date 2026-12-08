@@ -129,6 +129,7 @@ These scenarios check the [portals](/docs/guides/instancing) that join two scope
 | 76 | A client that rejoins in the same process gets a physics scene for each scope again, and holds a scope's empty root container in that scope's scene as soon as it exists. | Available |
 | 79 | A client sends a request to an entity it does not own on another worker than its pawn's: the gateway routes it to the worker with authority, stamped with the sender, and the reply reaches the client. Oversize, unknown-entity, out-of-interest and rate-limited requests are dropped with a reason. | Available |
 | 81 | On a worker, an entity standing in a chunk 200 km from a planet's centre moves in steps of 0.1 mm or finer, an origin shift leaves its wire position alone, and a small frame is exactly as before. | Available |
+| 82 | On a worker, bodies far apart in one large frame are simulated in separate physics scenes about their own origins: crates on opposite sides of a planet both sleep and hold, a body flown between groups merges and splits without a jolt or a woken sleeper, and portals, the hosted grid, frame bodies and worker interest still work with an unrelated body 100 km away in the same frame. | Available |
 
 ## Read a failure
 

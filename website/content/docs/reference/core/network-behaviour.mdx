@@ -216,6 +216,14 @@ public virtual void OnOriginShifted(Vector3 delta);
 
 Partitioned worlds: the floating origin moved by `delta`. The transform was moved with its container; add the delta to any frame position this behaviour caches itself (a target, a path, a history buffer). Not called in single-scene games.
 
+### OnPhysicsSceneChanged [#onphysicsscenechanged]
+
+```csharp
+public virtual void OnPhysicsSceneChanged();
+```
+
+Worker: this entity was moved into another physics scene: its frame's members were regrouped into another cluster (`docs/frame-clusters.md` §3), always together with [`OnOriginShifted`](#onoriginshifted). A behaviour that keeps a `PhysicsScene` refreshes it here (or reads [`NetworkIdentity.PhysicsScene`](/docs/reference/core/network-identity#physicsscene) when it needs one). Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the next step for what the entity's bodies already touched; [`PhysicsFrames.IsReentry`](/docs/reference/containers/physics-frames#isreentry) tells them apart. Empty by default.
+
 ### NetworkTick [#networktick]
 
 ```csharp
