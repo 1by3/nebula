@@ -40,6 +40,7 @@ namespace Nebula.Tests
         private WorldDefinition _definition;
         private RuntimeGrid _grid;
         private Container _home;
+        private Vector3 _homeAt;
         private NetworkIdentity _planet;
         private Mesh _cube;
         private Material _material;
@@ -52,6 +53,8 @@ namespace Nebula.Tests
         [SetUp]
         public void SetUp()
         {
+            ClientScene.ResetForNewSession();
+            ClientScene.TestDeltaTime = Dt;
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _definition = ScriptableObject.CreateInstance<WorldDefinition>();
@@ -79,6 +82,7 @@ namespace Nebula.Tests
             ContainerRegistry.ApplyLease(_home.ContainerId, W1.Id, W1.Index, 1);
             _planet = W1.SpawnServerDriven(planetPrefab, _home, _home.transform.position, Quaternion.identity);
             Assume.That(PlanetFrame, Is.Not.Null, "the planet has its frame");
+            _homeAt = _home.transform.position;
 
             var primitive = GameObject.CreatePrimitive(PrimitiveType.Cube);
             _cube = primitive.GetComponent<MeshFilter>().sharedMesh;
@@ -92,6 +96,9 @@ namespace Nebula.Tests
         {
             SceneRenderOrigin.Enabled = true;
             PhysicsFrames.EndSimulation();
+            ClientScene.ForceFolded = true;
+            if (NebulaRuntime.IsClient) PhysicsFrames.PoseForRender();
+            ClientScene.ResetForNewSession();
             PhysicsFrames.RenderAnchor = null;
             PhysicsFrames.ContentAnchor = null;
             PhysicsFrames.EndDrawing();
@@ -184,6 +191,31 @@ namespace Nebula.Tests
             return middle;
         }
 
+        private static readonly List<Transform> Scratch = new List<Transform>();
+
+        /// <summary>Clear the changed flag of the frame's pivot and every transform under its root.</summary>
+        private static void MarkClean(PhysicsFrame frame)
+        {
+            Scratch.Clear();
+            frame.Cluster.Root.GetComponentsInChildren(true, Scratch);
+            for (int i = 0; i < Scratch.Count; i++) Scratch[i].hasChanged = false;
+            if (frame.Pivot != null) frame.Pivot.hasChanged = false;
+            Scratch.Clear();
+        }
+
+        /// <summary>How many transforms under the frame's root (the pivot counted) changed since <see cref="MarkClean"/>, the pawn's own left out.</summary>
+        private static int CountDirtied(PhysicsFrame frame, Transform pawn)
+        {
+            Scratch.Clear();
+            frame.Cluster.Root.GetComponentsInChildren(true, Scratch);
+            int n = 0;
+            for (int i = 0; i < Scratch.Count; i++)
+                if (Scratch[i].hasChanged && Scratch[i] != pawn && !Scratch[i].IsChildOf(pawn)) n++;
+            if (frame.Pivot != null && frame.Pivot.hasChanged) n++;
+            Scratch.Clear();
+            return n;
+        }
+
         private static double Median(List<double> v)
         {
             var s = new List<double>(v);
@@ -199,6 +231,7 @@ namespace Nebula.Tests
             public bool SimulationPose;   // the pivot to the identity for the prediction step and back
             public bool SceneOrigin;      // SceneRenderOrigin moves the scene roots while drawing
             public bool Turning;          // the planet turns: its drawn pose changes every frame
+            public bool Held;             // the client holds the frame (D31) rather than folding (forced for the others)
         }
 
         private struct Result
@@ -245,13 +278,18 @@ namespace Nebula.Tests
                 new Mode { Name = "sim pose, no scene origin, still", SimulationPose = true, SceneOrigin = false, Turning = false },
                 new Mode { Name = "nothing moves (held, still)", SimulationPose = false, SceneOrigin = false, Turning = false },
                 new Mode { Name = "held, turning (pivot written once a frame)", SimulationPose = false, SceneOrigin = false, Turning = true },
+                // D31 as built: the client holds the planet's frame; the prediction step and the scene origin run as a client runs them.
+                new Mode { Name = "D31 held, still", SimulationPose = true, SceneOrigin = true, Turning = false, Held = true },
+                new Mode { Name = "D31 held, turning", SimulationPose = true, SceneOrigin = true, Turning = true, Held = true },
             };
+            var dirtied = new Dictionary<string, int>();
             var results = new Dictionary<string, Result>();
             var walk = new Vector3(1.5f, 0f, 0.4f) * Dt;
             int f = 0;
             foreach (var mode in modes)
             {
                 SceneRenderOrigin.Enabled = mode.SceneOrigin;
+                ClientScene.ForceFolded = !mode.Held;
                 var frameMs = new List<double>();
                 var step = new List<double>();
                 var pose = new List<double>();
@@ -262,8 +300,10 @@ namespace Nebula.Tests
                 {
                     var turn = Turn(mode.Turning ? f : 0);
                     var pawnFrame = PhysicsFrames.LocalIn(pawn, frame.Cluster.Root) + frame.Cluster.MemberOrigin;
+                    // Written as the client's interpolation writes a replica: under its chunk, in the scope's space.
                     if (i == 0 || mode.Turning)
-                        _planet.transform.SetPositionAndRotation((Double3.From(PawnScene) - PhysicsFrames.Rotate(turn, pawnFrame)).ToVector3(), turn);
+                        _planet.transform.SetLocalPositionAndRotation((Double3.From(PawnScene) - PhysicsFrames.Rotate(turn, pawnFrame) - Double3.From(_homeAt)).ToVector3(), turn);
+                    if (i == Warmup + Frames - 1) MarkClean(frame);
                     long t0 = Stopwatch.GetTimestamp();
                     // FixedUpdate: one prediction step, the frame held at its simulation pose until drawing.
                     if (mode.SimulationPose) PhysicsFrames.BeginSimulation(box, pawn);
@@ -280,6 +320,7 @@ namespace Nebula.Tests
                     // A query after drawing (the next frame's crosshair ray, the next step).
                     Physics.SyncTransforms();
                     long t4 = Stopwatch.GetTimestamp();
+                    if (i == Warmup + Frames - 1) dirtied[mode.Name] = CountDirtied(frame, pawn);
                     if (i < Warmup) continue;
                     step.Add(Ms(t1 - t0));
                     pose.Add(Ms(t2 - t1));
@@ -289,7 +330,9 @@ namespace Nebula.Tests
                 }
                 var r = new Result { Frame = Median(frameMs), Step = Median(step), Pose = Median(pose), Render = Median(render), Sync = Median(sync) };
                 results[mode.Name] = r;
-                TestContext.WriteLine($"[draw-cost] x{scale} {mode.Name}: frame {r.Frame:0.000} ms (step {r.Step:0.000}, pose {r.Pose:0.000}, render with hooks {r.Render:0.000}, sync after {r.Sync:0.000})");
+                TestContext.WriteLine($"[draw-cost] x{scale} {mode.Name}: frame {r.Frame:0.000} ms (step {r.Step:0.000}, pose {r.Pose:0.000}, render with hooks {r.Render:0.000}, sync after {r.Sync:0.000}); " +
+                    $"{dirtied[mode.Name]} transform(s) under the frame's root changed in the last frame; path {(ClientScene.Holding ? "held" : "folded: " + ClientScene.Reason)}");
+                if (mode.Held) Assert.IsTrue(ClientScene.Holding, $"{mode.Name}: the client holds the planet ({ClientScene.Reason})");
             }
 
             // Origin shifts on their own, as the client makes them: every member posed again, one sync.
@@ -305,12 +348,15 @@ namespace Nebula.Tests
                 long h1 = Stopwatch.GetTimestamp();
                 shifts.Add(Ms(h1 - h0));
             }
+            ClientScene.ForceFolded = true;
             var held = results["nothing moves (held, still)"].Frame;
             TestContext.WriteLine($"[draw-cost] x{scale}: {25 * scale} members, {_transforms} transforms, {_renderers} renderers, {_colliders} colliders. " +
-                $"Against nothing moving ({held:0.000} ms): today {results["today (sim pose, scene origin, turning)"].Frame - held:+0.000} ms, " +
-                $"today still {results["today, planet still"].Frame - held:+0.000}, the sim pose alone {results["sim pose, no scene origin, still"].Frame - held:+0.000}, " +
-                $"the scene origin alone {results["no sim pose, scene origin, still"].Frame - held:+0.000}, a turning pivot alone {results["held, turning (pivot written once a frame)"].Frame - held:+0.000}; " +
+                $"Against nothing moving ({held:0.000} ms): today {results["today (sim pose, scene origin, turning)"].Frame - held:+0.000;-0.000} ms, " +
+                $"today still {results["today, planet still"].Frame - held:+0.000;-0.000}, the sim pose alone {results["sim pose, no scene origin, still"].Frame - held:+0.000;-0.000}, " +
+                $"the scene origin alone {results["no sim pose, scene origin, still"].Frame - held:+0.000;-0.000}, a turning pivot alone {results["held, turning (pivot written once a frame)"].Frame - held:+0.000;-0.000}; " +
                 $"one origin shift with its render {Median(shifts):0.000} ms (a render alone {held - results["nothing moves (held, still)"].Step - results["nothing moves (held, still)"].Pose - results["nothing moves (held, still)"].Sync:0.000} ms)");
+            TestContext.WriteLine($"[draw-cost] x{scale} D31 as built against nothing moving: held still {results["D31 held, still"].Frame - held:+0.000;-0.000} ms, held turning {results["D31 held, turning"].Frame - held:+0.000;-0.000} ms; " +
+                $"against today {results["D31 held, turning"].Frame - results["today (sim pose, scene origin, turning)"].Frame:+0.000;-0.000} ms. Changed under the root in a frame: today {dirtied["today (sim pose, scene origin, turning)"]}, D31 still {dirtied["D31 held, still"]}, D31 turning {dirtied["D31 held, turning"]} (the pawn's own excluded)");
             Debug.Log($"[draw-cost] x{scale} done");
         }
     }

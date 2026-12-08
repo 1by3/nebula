@@ -56,6 +56,10 @@ namespace Nebula.Tests
         public void SetUp()
         {
             PhysicsFrames.ForgetFollowHold();
+            // The folded model (D29), which a client keeps as its fallback where no frame can be held (D31): scenario 91
+            // covers the held frame.
+            ClientScene.ResetForNewSession();
+            ClientScene.ForceFolded = true;
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _definition = ScriptableObject.CreateInstance<WorldDefinition>();
@@ -104,6 +108,7 @@ namespace Nebula.Tests
         {
             PhysicsFrames.EndSimulation();
             PhysicsFrames.ForgetFollowHold();
+            ClientScene.ResetForNewSession();
             PhysicsFrames.RenderAnchor = null;
             PhysicsFrames.ContentAnchor = null;
             PhysicsFrames.EndDrawing();
