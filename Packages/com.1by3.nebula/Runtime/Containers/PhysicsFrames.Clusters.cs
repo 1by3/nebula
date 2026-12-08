@@ -364,6 +364,21 @@ namespace Nebula
             return empty;
         }
 
+        /// <summary>
+        /// An entity entering <paramref name="frame"/> at the frame-local <paramref name="local"/> while nothing stands in
+        /// it (a clustered frame of one empty cluster: the first ship into a planet's frame, 200 km from its centre): the
+        /// cluster's origin goes to the place first, so the arrival is written about a near origin and not rounded to a
+        /// float's spacing that far out and moved on the next pass (NEB-518, <c>docs/frame-clusters.md</c> D30). Nothing
+        /// is moved by it, since nothing stands there. A worker only.
+        /// </summary>
+        internal static void OriginToArrival(PhysicsFrame frame, Double3 local)
+        {
+            if (RendersFrames || frame.Clusters.Count != 1 || !CanAddClusters(frame)) return;
+            var c = frame.Clusters[0];
+            if (c.Root == null || c.Root.childCount != 0 || c.Pending != 0) return;
+            if (NextOrigin(c, local, out var origin)) ShiftOrigin(c, origin);
+        }
+
         /// <summary>Whether a member of <paramref name="frame"/> placed somewhere may land in another cluster than its own on this process.</summary>
         internal static bool MayChangeCluster(PhysicsFrame frame) => frame.Clusters.Count > 1 || CanAddClusters(frame);
 

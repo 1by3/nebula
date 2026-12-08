@@ -219,6 +219,12 @@ namespace Nebula
         /// <summary>How many times an entity alone in its cluster took its cluster with it out of its claim (D15, D24).</summary>
         public static long Followed { get; private set; }
 
+        /// <summary>Diagnostics: how many candidate regions the placement searches have tested against claims since the last <see cref="Reset"/>.</summary>
+        internal static long SearchSteps;
+
+        /// <summary>Diagnostics: the largest claim (in reaches, along its longest side) placed since the last <see cref="Reset"/>.</summary>
+        internal static int LargestPlaced;
+
         /// <summary>How many times an entity was moved to the cluster that owns where it went (D24).</summary>
         public static long Moved { get; private set; }
 
@@ -367,6 +373,75 @@ namespace Nebula
             var foundRoot = found != null ? found.ScopeRoot : null;
             if (foundRoot != null && space.ByMember.TryGetValue(foundRoot, out var other) && other == cluster) return found;
             return nearRoot;
+        }
+
+        /// <summary>
+        /// The cluster a scope-space point of <paramref name="instanceId"/> is about when <paramref name="subject"/> is
+        /// resolved at it: the cluster of the root it stands in, when it stands directly in the scope's space, else the one
+        /// whose claim holds the point. Null when the scope has one origin.
+        /// </summary>
+        internal static ScopeCluster FromOf(ulong instanceId, Container current, Vector3 p)
+        {
+            if (Spaces.Count == 0 || !Spaces.TryGetValue(instanceId, out var space)) return null;
+            if (current != null && current.Space == null && current.InnerSpace == null)
+            {
+                var root = current.ScopeRoot;
+                if (root != null && space.ByMember.TryGetValue(root, out var c)) return c;
+            }
+            return ClusterForSimulation(space, Double3.From(p));
+        }
+
+        /// <summary>
+        /// A scope-space point about <paramref name="from"/>'s origin, about the origin of the cluster <paramref name="box"/>
+        /// stands in (D30): a carried box of another cluster (a planet's) answers for where the point really is, not for
+        /// where it happens to stand in the shared scene. Unchanged for one origin, the same cluster, or a box in a frame.
+        /// </summary>
+        internal static Vector3 Into(ScopeCluster from, Container box, Vector3 p)
+        {
+            if (from == null || box == null || box.Space != null) return p;
+            var root = box.ScopeRoot;
+            if (root == null || !from.Space.ByMember.TryGetValue(root, out var to) || to == from) return p;
+            return (Double3.From(p) + to.OriginOffset - from.OriginOffset).ToVector3();
+        }
+
+        /// <summary>
+        /// Leaving a frame into a clustered scope's space (D30): the point, about the cluster of the frame's carrier
+        /// (<paramref name="fromTop"/>, the frame's top container), seen from the cluster whose claim holds where it really
+        /// is. False when the scope has one origin, or that is the carrier's cluster. <paramref name="cluster"/> is the
+        /// cluster and <paramref name="there"/> the point about its origin.
+        /// </summary>
+        internal static bool TryOutOf(Container fromTop, Vector3 p, out ScopeCluster cluster, out Vector3 there)
+        {
+            cluster = null;
+            there = p;
+            if (Spaces.Count == 0 || fromTop == null) return false;
+            var root = fromTop.ScopeRoot;
+            if (root == null || !Spaces.TryGetValue(root.InstanceId, out var space) || !space.ByMember.TryGetValue(root, out var from)) return false;
+            var absolute = Double3.From(p) - from.OriginOffset;
+            var to = ClusterForAbsolute(space, absolute, reserve: false);
+            if (to == null || to == from || to.ClaimDistance(absolute + to.OriginOffset) > 0.0) return false;
+            cluster = to;
+            there = (absolute + to.OriginOffset).ToVector3();
+            return true;
+        }
+
+        /// <summary>
+        /// What to add to a scope-space point that came up out of frame <paramref name="fromSpace"/> (about its carrier's
+        /// cluster) to have it about the cluster <paramref name="to"/> stands in: zero for one origin or the same cluster.
+        /// </summary>
+        internal static Double3 OutOf(Container fromSpace, Container to, Double3 point)
+        {
+            if (Spaces.Count == 0) return Double3.Zero;
+            var top = fromSpace;
+            for (int i = 0; top != null && top.Space != null && i < 64; i++) top = top.Space;
+            return Across(top, to, point);
+        }
+
+        /// <summary>Whether <paramref name="box"/> stands in <paramref name="cluster"/> (its root is the cluster's member).</summary>
+        internal static bool In(ScopeCluster cluster, Container box)
+        {
+            var root = box != null ? box.ScopeRoot : null;
+            return root != null && cluster.Space.ByMember.TryGetValue(root, out var c) && c == cluster;
         }
 
         private static ScopeCluster ClusterForSimulation(ScopeSpace space, Double3 p)
@@ -572,17 +647,8 @@ namespace Nebula
                 min = Double3.From(b.min) - offset;
                 max = Double3.From(b.max) - offset;
             }
-            // A carrier standing in it (a planet in its chunk) is counted whole: what its frame holds, a door on its
-            // surface say, is in this cluster's claim, not hundreds of kilometres outside it.
-            var entities = c.Entities;
-            for (int i = 0; i < entities.Count; i++)
-            {
-                var carried = entities[i] != null ? entities[i].Carried : null;
-                if (carried == null) continue;
-                var b = carried.WorldBounds;
-                min = Min(min, Double3.From(b.min) - offset);
-                max = Max(max, Double3.From(b.max) - offset);
-            }
+            // A carrier standing in it (a planet in its chunk) is not counted (D30): its frame is simulated in its own
+            // scene, and what stands near it in open space is grouped by where it is, not chained through its box.
         }
 
         private static Double3 ChunkCentre(RuntimeGrid grid, Vector3Int coord)
@@ -779,7 +845,7 @@ namespace Nebula
                         space.Clusters.Add(cluster);
                         g.Cluster = cluster;
                     }
-                    Place(space, cluster, g.Min, g.Max);
+                    Place(space, cluster, g.Min, g.Max, Infos[g.Members[0]].Box.ContainerId + (g.Members.Count > 1 ? $" and {g.Members.Count - 1} more" : ""));
                 }
                 foreach (int m in g.Members)
                 {
@@ -880,13 +946,14 @@ namespace Nebula
         /// Give <paramref name="cluster"/> an origin and a claim for an absolute box: a free region nearest Unity's origin, a
         /// unit larger than the box needs, the origin cell chosen so the box sits in its middle.
         /// </summary>
-        private static void Place(ScopeSpace space, ScopeCluster cluster, Double3 min, Double3 max)
+        private static void Place(ScopeSpace space, ScopeCluster cluster, Double3 min, Double3 max, string what)
         {
             double u = space.Reach;
             var cs = space.CellSize;
             Need(space, Double3.Zero, min, max, out _, out var need);
             var size = need + Vector3Int.one;
-            var lo = NearestFree(space, size, cluster);
+            LargestPlaced = Math.Max(LargestPlaced, Math.Max(size.x, Math.Max(size.y, size.z)));
+            var lo = NearestFree(space, size, cluster, what);
             var centreSim = new Double3((lo.x + size.x * 0.5) * u, (lo.y + size.y * 0.5) * u, (lo.z + size.z * 0.5) * u);
             var centreAbs = Mid(min, max);
             // offset = -cell * cs, and centreAbs + offset = centreSim.
@@ -903,33 +970,86 @@ namespace Nebula
 
         private static readonly List<Vector3Int> Ring = new List<Vector3Int>();
 
-        /// <summary>The lowest corner of a free region of <paramref name="size"/> units nearest Unity's origin, searched shell by shell.</summary>
-        private static Vector3Int NearestFree(ScopeSpace space, Vector3Int size, ScopeCluster except)
+        /// <summary>
+        /// The longest side, in reaches, of a claim that is searched for; a larger one is placed beyond every claim at once
+        /// (NEB-518): it is far from Unity's origin anyway, and a search for its room costs its size to the fourth power.
+        /// </summary>
+        internal const int MaxSearchedClaimSide = 16;
+
+        /// <summary>How many candidate regions one placement may test before it gives up the search, with a warning (NEB-518).</summary>
+        internal const int MaxSearchSteps = 20_000;
+
+        /// <summary>
+        /// The lowest corner of a free region of <paramref name="size"/> units nearest Unity's origin, searched shell by
+        /// shell (only each shell's surface). A region longer than <see cref="MaxSearchedClaimSide"/> is placed beyond
+        /// every claim without a search, and a search that tests more than <see cref="MaxSearchSteps"/> regions stops
+        /// there with a warning naming <paramref name="what"/>: no claim costs more than a few milliseconds to place.
+        /// </summary>
+        private static Vector3Int NearestFree(ScopeSpace space, Vector3Int size, ScopeCluster except, string what)
         {
+            if (Math.Max(size.x, Math.Max(size.y, size.z)) > MaxSearchedClaimSide) return Beyond(space, size, except);
             // Corners whose region's centre is nearest Unity's origin first: a shell of single units at a time, the best
             // free corner of the shell taken (a face neighbour before a diagonal one).
             var half = new Vector3Int(size.x / 2, size.y / 2, size.z / 2);
-            for (int r = 0; r < 4096; r++)
+            int steps = 0;
+            for (int r = 0; steps < MaxSearchSteps; r++)
             {
                 bool found = false;
                 var best = default(Vector3Int);
                 long bestDistance = long.MaxValue;
                 for (int x = -r; x <= r; x++)
                 for (int y = -r; y <= r; y++)
-                for (int z = -r; z <= r; z++)
                 {
-                    if (Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z))) != r) continue;
-                    long d = (long)x * x + (long)y * y + (long)z * z;
-                    if (d >= bestDistance) continue;
-                    var lo = new Vector3Int(x - half.x, y - half.y, z - half.z);
-                    if (!Free(space, lo, size, except)) continue;
-                    best = lo;
-                    bestDistance = d;
-                    found = true;
+                    // Inside the shell's x and y faces only its two z faces are on the shell.
+                    bool face = x == -r || x == r || y == -r || y == r;
+                    int zStep = face ? 1 : Math.Max(1, 2 * r);
+                    for (int z = -r; z <= r; z += zStep)
+                    {
+                        long d = (long)x * x + (long)y * y + (long)z * z;
+                        if (d >= bestDistance) continue;
+                        var lo = new Vector3Int(x - half.x, y - half.y, z - half.z);
+                        SearchSteps++;
+                        steps++;
+                        if (!Free(space, lo, size, except)) continue;
+                        best = lo;
+                        bestDistance = d;
+                        found = true;
+                    }
                 }
                 if (found) return best;
             }
-            return new Vector3Int(1 << 20, 0, 0);
+            var far = Beyond(space, size, except);
+            NebulaLog.Warn($"Scope {space.InstanceId:x}: no free room for {what} ({size.x} x {size.y} x {size.z} reaches of {space.Reach:0} m) within {MaxSearchSteps} tries of Unity's origin; its cluster is placed beyond every claim, at {far} (docs/frame-clusters.md D30).");
+            return far;
+        }
+
+        private static readonly List<int> BeyondScratch = new List<int>();
+
+        /// <summary>
+        /// A region of <paramref name="size"/> units on the +x axis, at the first free place from Unity's origin outwards
+        /// among the claims' far edges: free by construction past them all, and found in the claims' count squared, so two
+        /// oversized clusters placed in turn take the same two places rather than leapfrogging outwards.
+        /// </summary>
+        private static Vector3Int Beyond(ScopeSpace space, Vector3Int size, ScopeCluster except)
+        {
+            BeyondScratch.Clear();
+            BeyondScratch.Add(0);
+            int maxX = 0;
+            for (int i = 0; i < space.Clusters.Count; i++)
+            {
+                var c = space.Clusters[i];
+                if (c == except || c.ClaimSize == Vector3Int.zero) continue;
+                int end = c.ClaimLo.x + c.ClaimSize.x;
+                if (end > 0) BeyondScratch.Add(end);
+                maxX = Math.Max(maxX, end);
+            }
+            BeyondScratch.Sort();
+            foreach (int x in BeyondScratch)
+            {
+                var lo = new Vector3Int(x, -size.y / 2, -size.z / 2);
+                if (Free(space, lo, size, except)) return lo;
+            }
+            return new Vector3Int(maxX, -size.y / 2, -size.z / 2);
         }
 
         /// <summary>Grow <paramref name="cluster"/>'s claim to hold a simulation-space point, when the larger claim is free.</summary>
@@ -952,7 +1072,7 @@ namespace Nebula
         {
             var cluster = new ScopeCluster(space, space.Primary.Cell);
             space.Clusters.Add(cluster);
-            Place(space, cluster, absolute, absolute);
+            Place(space, cluster, absolute, absolute, $"a place reserved at {absolute}");
             return cluster;
         }
 
@@ -1252,6 +1372,8 @@ namespace Nebula
             Current = null;
             _passTick = 0;
             Reposes = Followed = Moved = 0;
+            SearchSteps = 0;
+            LargestPlaced = 0;
         }
     }
 }

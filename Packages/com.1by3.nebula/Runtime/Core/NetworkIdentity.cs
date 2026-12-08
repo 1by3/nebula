@@ -2122,6 +2122,13 @@ namespace Nebula
                 // metres from Unity's origin, at every crossing (NEB-496).
                 PhysicsFrames.PoseInSpace(transform, fromSpace, out var fromPosition, out var fromRotation, out _);
                 position = PhysicsFrames.ConvertLocal(fromPosition, fromSpace, toSpace);
+                // Out of a frame into a box of another cluster of a clustered scope (open space beside a planet): about that
+                // box's cluster's origin, so the pose is written exactly where it is (docs/frame-clusters.md D30).
+                if (toSpace == null && fromSpace != null && container != null) position += ScopeClusters.OutOf(fromSpace, container, position);
+                // Into a frame nothing stands in yet (the first ship into a planet's frame, 200 km from its centre): the
+                // frame's one cluster has its origin moved to the place first, so the arrival is written about a near
+                // origin rather than at a float's spacing that far out (NEB-518, docs/frame-clusters.md D30).
+                if (toSpace != null && toSpace.Frame != null) PhysicsFrames.OriginToArrival(toSpace.Frame, position);
                 rotation = PhysicsFrames.ConvertLocal(fromRotation, fromSpace, toSpace);
                 var p = transform.position;
                 Motion.Velocity = PhysicsFrames.ConvertVelocity(Motion.Velocity, p, fromSpace, toSpace);

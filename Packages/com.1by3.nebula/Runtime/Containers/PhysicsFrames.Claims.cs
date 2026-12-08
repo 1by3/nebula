@@ -693,6 +693,18 @@ namespace Nebula
             // frame that keeps its origin level, whose claims sit at the height the members are at.
             var size = cHi - cLo + new Vector3Int(2, 2, 2);
             if (level) size.y = need.y;
+            // A cluster whose members stand far apart between passes (until the pass splits it) would need a claim of
+            // millions of cells, each written and searched: it gets none until it is split, with a warning (NEB-518).
+            if (Volume(size) > MaxClaimCells || Volume(need) > MaxClaimCells)
+            {
+                if (!c.WarnedLargeClaim)
+                {
+                    c.WarnedLargeClaim = true;
+                    NebulaLog.Warn($"{frame}: a cluster's members ({MembersOf(c)}) stand {size.x} x {size.y} x {size.z} lattice cells of {frame.ClaimUnit:0} m apart, more than a claim may hold ({MaxClaimCells} cells): it has no claim until the cluster pass splits it (docs/frame-clusters.md D30).");
+                }
+                DropClaim(frame, c);
+                return;
+            }
             if (members && c.HasClaim)
             {
                 // Within its own claim, when the cells fit it.
@@ -934,6 +946,9 @@ namespace Nebula
         /// </summary>
         private static Vector3Int NearestFree(PhysicsFrame frame, Vector3Int size, int? levelY, FrameCluster except)
         {
+            // A large claim is placed beyond every claim at once: testing it at each of the sorted places costs its volume
+            // each time (NEB-518).
+            if (Volume(size) > MaxSearchedClaimCells) return Beyond(frame, size, levelY);
             var places = PlacesFor(size);
             // Every place before the cursor was taken at the last search for this size, and nothing was freed since.
             bool cursored = !levelY.HasValue && (except == null || !except.HasClaim);
@@ -948,12 +963,39 @@ namespace Nebula
                 return lo;
             }
             // Past the list: beyond every claim along +x.
-            int maxX = 0;
-            foreach (var k in frame.ClaimCells.Keys) maxX = Math.Max(maxX, k.x + 1);
-            foreach (var k in frame.ReservedClaims.Keys) maxX = Math.Max(maxX, k.x + 1);
-            var far = new Vector3Int(maxX, levelY ?? -size.y / 2, -size.z / 2);
+            var far = Beyond(frame, size, levelY);
             NebulaLog.Warn($"{frame} has claims beyond {PlacesReach} lattice cells of Unity's origin: a cluster takes one at {far} (docs/frame-clusters.md D12).");
             return far;
+        }
+
+        /// <summary>A lattice box of <paramref name="size"/> beyond every claim and reservation along +x: free by construction.</summary>
+        private static Vector3Int Beyond(PhysicsFrame frame, Vector3Int size, int? levelY)
+        {
+            int maxX = 0;
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++)
+                if (clusters[i].HasClaim) maxX = Math.Max(maxX, clusters[i].ClaimLo.x + clusters[i].ClaimSize.x);
+            foreach (var k in frame.ReservedClaims.Keys) maxX = Math.Max(maxX, k.x + 1);
+            return new Vector3Int(maxX, levelY ?? -size.y / 2, -size.z / 2);
+        }
+
+        /// <summary>The most lattice cells one cluster's claim may hold; a larger need gets no claim (NEB-518).</summary>
+        internal const long MaxClaimCells = 32 * 32 * 32;
+
+        /// <summary>The most lattice cells a claim may hold and still be placed by searching the sorted places; a larger one goes beyond every claim.</summary>
+        private const long MaxSearchedClaimCells = 64;
+
+        private static long Volume(Vector3Int size) => (long)Math.Max(0, size.x) * Math.Max(0, size.y) * Math.Max(0, size.z);
+
+        /// <summary>The names of a cluster's first few members, for a warning.</summary>
+        private static string MembersOf(FrameCluster c)
+        {
+            if (c.Root == null || c.Root.childCount == 0) return "none";
+            var sb = new System.Text.StringBuilder();
+            int n = Math.Min(3, c.Root.childCount);
+            for (int i = 0; i < n; i++) { if (i > 0) sb.Append(", "); sb.Append(c.Root.GetChild(i).name); }
+            if (c.Root.childCount > n) sb.Append($" and {c.Root.childCount - n} more");
+            return sb.ToString();
         }
 
         /// <summary>

@@ -1498,7 +1498,9 @@ namespace Nebula
                 // A runtime box can be in the subject's subtree too (a room fixed in a ship): same check.
                 FindAmong(RuntimeCandidates, worldPosition, exclude, instanceId, subject, space, ref inside, ref insideVolume, ref nearest, ref nearestDist);
             }
-            FindAmong(DynamicList, worldPosition, exclude, instanceId, subject, space, ref inside, ref insideVolume, ref nearest, ref nearestDist);
+            // A carried box (a planet's) of another cluster of a clustered scope answers for where the point really is (D30).
+            var from = space == null ? ScopeClusters.FromOf(instanceId, subject != null ? subject.Container : null, worldPosition) : null;
+            FindAmong(DynamicList, worldPosition, exclude, instanceId, subject, space, ref inside, ref insideVolume, ref nearest, ref nearestDist, from);
             if (!nearestFallback) return inside;
             if (inside == null && nearest == null)
             {
@@ -1509,7 +1511,7 @@ namespace Nebula
             return inside ?? nearest;
         }
 
-        private static void FindAmong(List<Container> list, Vector3 worldPosition, Container exclude, ulong instanceId, NetworkIdentity subject, Container space, ref Container inside, ref float insideVolume, ref Container nearest, ref float nearestDist)
+        private static void FindAmong(List<Container> list, Vector3 worldPosition, Container exclude, ulong instanceId, NetworkIdentity subject, Container space, ref Container inside, ref float insideVolume, ref Container nearest, ref float nearestDist, ScopeCluster from = null)
         {
             for (int i = 0; i < list.Count; i++)
             {
@@ -1517,7 +1519,7 @@ namespace Nebula
                 if (c == null || c == exclude || c.InstanceId != instanceId) continue;
                 // Boxes inside a physics frame are in that frame's coordinates, which overlap everybody else's.
                 if (c.Space != space) continue;
-                float d = c.SignedDistance(worldPosition);
+                float d = c.SignedDistance(from != null ? ScopeClusters.Into(from, c, worldPosition) : worldPosition);
                 // A box that holds the point may still not be the cell the point belongs to (D22): overlapping cells.
                 if (d <= 0f && c.FixedParent != null && c.IsRuntime && RuntimeClaims != null && !RuntimeClaims(c, worldPosition)) continue;
                 if (d <= 0f)
@@ -1592,6 +1594,14 @@ namespace Nebula
                 // Leaving the frame: resolve at the same point seen from the space around it.
                 var outerSpace = space.Space;
                 var outer = PhysicsFrames.Convert(worldPosition, space, outerSpace);
+                // Out into a scope's space simulated in clusters, where the point is another cluster's (open space beside a
+                // planet): a box of that cluster, found where the point is about its origin (D30). SetContainer writes the
+                // pose about the new box's cluster.
+                if (outerSpace == null && ScopeClusters.TryOutOf(TopOf(space), outer, out var there, out var thereAt))
+                {
+                    var across = Find(thereAt, space, instanceId, subject, null, nearestFallback: false);
+                    if (across != null && ScopeClusters.In(there, across)) return across;
+                }
                 var found = outerSpace == null
                     ? Find(outer, space, instanceId, subject, null, nearestFallback: true)
                     : FindInSpace(outer, space, instanceId, subject, outerSpace) ?? outerSpace;
@@ -1667,15 +1677,27 @@ namespace Nebula
             // NeighborsOf uses it): every resolve scanned every carrier, and the carriers grow with the players (their ships and vehicles).
             List<Container> carriers = DynamicList;
             if (DynamicList.Count > DynamicHashThreshold) { CollectDynamicIn(new Bounds(p, Vector3.zero), AloneCandidates); carriers = AloneCandidates; }
+            // A carried box of another cluster of a clustered scope, at where the point really is (D30). The broad phase above is
+            // in the shared scene's coordinates, so with clusters every carrier is asked.
+            var from = space == null ? ScopeClusters.FromOf(current.InstanceId, current, p) : null;
+            if (from != null) carriers = DynamicList;
             for (int i = 0; i < carriers.Count; i++)
             {
                 var d = carriers[i];
-                if (d != null && d != current && d.Space == space && MightHold(d, p)) { RefusedMoving++; return false; }
+                if (d != null && d != current && d.Space == space && MightHold(d, from != null ? ScopeClusters.Into(from, d, p) : p)) { RefusedMoving++; return false; }
             }
             return true;
         }
 
         private static readonly List<Container> AloneCandidates = new List<Container>();
+
+        /// <summary>The top container of a space's chain: the one standing in the scope's own space.</summary>
+        private static Container TopOf(Container space)
+        {
+            var top = space;
+            for (int i = 0; top != null && top.Space != null && i <= ChainBound; i++) top = top.Space;
+            return top;
+        }
 
         /// <summary>Whether a runtime cell placed inside another container claims a point its box holds (<see cref="RuntimeClaims"/>, D22); true for every other box.</summary>
         private static bool Claims(Container c, Vector3 p) =>
@@ -1703,11 +1725,14 @@ namespace Nebula
         /// </summary>
         internal static bool AnyMovingBoxMightHold(Vector3 p, Container except, Container space)
         {
+            var from = space == null && except != null ? ScopeClusters.FromOf(except.InstanceId, except, p) : null;
             for (int i = 0; i < MovingSnapshot.Count; i++)
             {
                 var (c, s, b, axis) = MovingSnapshot[i];
                 if (c == except || s != space) continue;
-                if (axis ? b.Contains(p) : (p - b.center).sqrMagnitude <= b.extents.sqrMagnitude) return true;
+                // A carried box of another cluster, at where the point really is (D30).
+                var q = from != null ? ScopeClusters.Into(from, c, p) : p;
+                if (axis ? b.Contains(q) : (q - b.center).sqrMagnitude <= b.extents.sqrMagnitude) return true;
             }
             return false;
         }

@@ -272,6 +272,9 @@ namespace Nebula
         internal bool HasClaim;
         internal Vector3Int ClaimLo, ClaimSize;
 
+        /// <summary>Whether the warning for a claim too large to lay out (NEB-518) was logged for this cluster.</summary>
+        internal bool WarnedLargeClaim;
+
         /// <summary>
         /// Passes left before an empty cluster reserved for a place (<see cref="PhysicsFrame.LocalToSimulation(Vector3)"/>
         /// near no cluster) is released; 0 for an ordinary cluster.
