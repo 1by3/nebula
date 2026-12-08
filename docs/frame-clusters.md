@@ -1048,6 +1048,18 @@ fixed step). That is the remaining part of a client's per-frame cost in a large 
 the frame itself, not a shift: removing it would take a frame whose physics scene is never turned (drawing it with a
 turned camera instead), which is not M6.
 
+**The origin moves at most once a frame (NEB-519).** A client follows two anchors, the predicted entity (in
+`BeginSimulation`) and the render anchor (in `PoseForRender`), and for one frame they can disagree. That happens after a
+teleport, or after the scope's origin moved in `Update`, because a camera the game places in `LateUpdate` still stands
+where it was. The release of a prediction step, and the scope shift's own pose, then followed that stale camera and
+moved the origin back, and the next step moved it again: three re-poses of every member for one teleport. Now the
+origin follows the render anchor only in the per-frame `PoseForRender()`. It does not follow there either when a
+prediction step has moved it, or the scope's origin has moved, since the last one: the anchor is read again once the
+game has placed it. Releasing a held frame (`Unhold`) and the pose after a scope shift (`PoseForRenderAfterShift`,
+called by `RuntimeGrid.ShiftOrigin` and the world's shift) leave the origin where it is. Scenario 49,
+`TheClientsOriginMovesAtMostOnceAFrameWhenItsAnchorsDisagree`: one move for a teleport (2 and 1 before) and none for a
+scope shift with the camera not yet placed (1 and 1 before).
+
 ## 8j. Carriers in a clustered scope (NEB-518)
 
 **What hung.** A game's star system on one worker: five planet carriers of 390 to 550 km, 10^7 to 10^8 m apart, each
