@@ -39,7 +39,7 @@ namespace Nebula
                 rig.NearSpace = PortalSpaces.SpaceOf(m.Portal.NearContainer.Resolve());
                 rig.FarSpace = PortalSpaces.SpaceOf(far);
                 rig.HostsFar = HostableSide(far);
-                if (rig.HostsFar) rig.FarScene = PortalSpaces.SceneOf(far);
+                if (rig.HostsFar) rig.FarScene = PortalSpaces.SceneOf(far, rig.FarFace);
                 Bind(rig);
                 if (rig.HostsFar) EnsureFarAperture(rig);
                 rig.NearOwner = incoming.From;

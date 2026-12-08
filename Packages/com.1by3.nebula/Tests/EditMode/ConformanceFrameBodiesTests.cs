@@ -19,8 +19,16 @@ namespace Nebula.Tests
     /// </para>
     /// </summary>
     [Category("Conformance")]
+    [TestFixture(false)]
+    [TestFixture(true)]
     public sealed class ConformanceFrameBodiesTests
     {
+        private readonly bool _farBody;
+        private FarBodyVariant _far;
+
+        /// <summary>The fixture as it is, and its far-body variant (<see cref="FarBodyVariant"/>, NEB-506).</summary>
+        public ConformanceFrameBodiesTests(bool farBody) { _farBody = farBody; }
+
         private static float Dt => NetworkTime.TickInterval;
         /// <summary>The hold's inside: 6 m wide, 4 m high, 10 m long, floor at y = 0 in the ship's own coordinates.</summary>
         private static readonly Vector3 Hold = new Vector3(6f, 4f, 10f);
@@ -36,6 +44,7 @@ namespace Nebula.Tests
         [SetUp]
         public void SetUp()
         {
+            _far = new FarBodyVariant(_farBody);
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _material = new PhysicsMaterial("crate") { staticFriction = 0.6f, dynamicFriction = 0.6f, bounciness = 0f };
@@ -44,6 +53,8 @@ namespace Nebula.Tests
         [TearDown]
         public void TearDown()
         {
+            _far?.Dispose();
+            _far = null;
             _mesh?.Dispose();
             _mesh = null;
             _store?.Dispose();

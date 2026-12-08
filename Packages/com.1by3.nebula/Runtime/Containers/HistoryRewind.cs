@@ -159,12 +159,16 @@ namespace Nebula
             uint now = _worker.CurrentTick;
             bool hasArea = area.HasValue;
             var box = area ?? default;
+            // A frame simulated in several clusters: only the cluster the query is made in (the current one) is rewound;
+            // the others are other physics scenes (docs/frame-clusters.md §5).
+            var cluster = space != null && space.Frame != null && space.Frame.Clusters.Count > 1 ? space.Frame.Cluster : null;
             foreach (var e in _worker.EntityValues)
             {
                 if (e == null || e == exclude || !e.IsSpawned) continue;
                 ulong where = e.InstanceId;
                 bool native = where == scope;
                 if (native ? e.Space != space : !LinkedTo(where, e.Space)) continue;
+                if (native && cluster != null && PhysicsFrames.SimulationClusterOf(e) != cluster) continue;
                 if (native && e.IsPortalGhost) continue; // held only as a proxy of itself: no body in its own scope's scene here
                 if (!e.TryGetStateAt(tick, out var state)) continue;
                 var info = _physics.Bodies.Get(e, now);

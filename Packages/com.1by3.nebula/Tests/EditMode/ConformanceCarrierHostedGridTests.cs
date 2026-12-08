@@ -28,8 +28,16 @@ namespace Nebula.Tests
     /// </para>
     /// </summary>
     [Category("Conformance")]
+    [TestFixture(false)]
+    [TestFixture(true)]
     public sealed class ConformanceCarrierHostedGridTests
     {
+        private readonly bool _farBody;
+        private FarBodyVariant _far;
+
+        /// <summary>The fixture as it is, and its far-body variant (<see cref="FarBodyVariant"/>, NEB-506).</summary>
+        public ConformanceCarrierHostedGridTests(bool farBody) { _farBody = farBody; }
+
         private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
         private static float Dt => NetworkTime.TickInterval;
         private const string Scope = "space/conformance";
@@ -88,6 +96,7 @@ namespace Nebula.Tests
         [SetUp]
         public void SetUp()
         {
+            _far = new FarBodyVariant(_farBody);
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _clock = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -104,6 +113,8 @@ namespace Nebula.Tests
         [TearDown]
         public void TearDown()
         {
+            _far?.Dispose();
+            _far = null;
             _persistence?.Shutdown();
             _persistence = null;
             _mesh?.Dispose();

@@ -14,8 +14,19 @@ namespace Nebula.Tests
     /// <see cref="NebulaChunks"/> tells a hosted chunk from a root one, and the allocator's lead, reach and stale-row
     /// rules. The planet lap over a hosted grid is conformance scenario 41 (<see cref="ConformanceCarrierHostedGridTests"/>).
     /// </summary>
+    [TestFixture(false)]
+    [TestFixture(true)]
     public sealed class HostedChunkGridTests
     {
+        private readonly bool _farBody;
+        private static bool FarBody;
+
+        /// <summary>The fixture as it is, and its far-body variant (<see cref="FarBodyVariant"/>, NEB-506).</summary>
+        public HostedChunkGridTests(bool farBody) { _farBody = farBody; }
+
+        [SetUp]
+        public void SetUp() => FarBody = _farBody;
+
         private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
         private const string Scope = "space/7";
         private const string GridKey = "planet/7/2";
@@ -315,6 +326,8 @@ namespace Nebula.Tests
             private readonly float _bucketSize;
             private readonly System.DateTime _start = new System.DateTime(2026, 1, 1, 0, 0, 0, System.DateTimeKind.Utc);
 
+            private readonly FarBodyVariant _far = new FarBodyVariant(FarBody);
+
             public Fixture(float lead, float reach)
             {
                 PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
@@ -373,6 +386,7 @@ namespace Nebula.Tests
 
             public void Dispose()
             {
+                _far.Dispose();
                 Mesh.Dispose();
                 Plane.Dispose();
                 ContainerRegistry.PruneRuntime(new HashSet<ulong>());

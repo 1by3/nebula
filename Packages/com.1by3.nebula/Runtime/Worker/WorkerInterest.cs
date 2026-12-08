@@ -204,7 +204,9 @@ namespace Nebula
             if (space != null)
             {
                 // Frame-local, in double: the frame's origin taken off (D19; on a worker it sits in the root's children, D1).
-                var local = space.Frame != null && space.Frame.Root != null ? space.Frame.SimulationToLocalPrecise(position) : Double3.From(position);
+                // Through the entity's own cluster when the frame has several (docs/frame-clusters.md §5).
+                Double3 local;
+                using (PhysicsFrames.Enter(e)) local = space.Frame != null && space.Frame.Root != null ? space.Frame.SimulationToLocalPrecise(position) : Double3.From(position);
                 x = local.X; y = local.Y; z = local.Z;
                 return;
             }

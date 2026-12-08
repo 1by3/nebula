@@ -18,8 +18,16 @@ namespace Nebula.Tests
     /// </para>
     /// </summary>
     [Category("Conformance")]
+    [TestFixture(false)]
+    [TestFixture(true)]
     public sealed class ConformanceFramedWorldTests
     {
+        private readonly bool _farBody;
+        private FarBodyVariant _far;
+
+        /// <summary>The fixture as it is, and its far-body variant (<see cref="FarBodyVariant"/>, NEB-506).</summary>
+        public ConformanceFramedWorldTests(bool farBody) { _farBody = farBody; }
+
         private ConformanceMesh _mesh;
         private Container _space;
         private ushort _planetPrefab, _shipPrefab, _cratePrefab;
@@ -36,6 +44,7 @@ namespace Nebula.Tests
         [SetUp]
         public void SetUp()
         {
+            _far = new FarBodyVariant(_farBody);
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _mesh = new ConformanceMesh(2);
@@ -89,6 +98,8 @@ namespace Nebula.Tests
         [TearDown]
         public void TearDown()
         {
+            _far?.Dispose();
+            _far = null;
             PhysicsFrames.CrossingPolicy = null;
             _octants.Clear();
             _mesh.Dispose();
@@ -138,7 +149,7 @@ namespace Nebula.Tests
             Assert.IsNotNull(theirs);
             Assert.IsTrue(theirs.HasAuthority);
             Assert.AreSame(octant, theirs.Container);
-            var expectedLocal = target - octant.transform.localPosition;
+            var expectedLocal = target - octant.InnerSpace.Frame.LocalOf(octant.transform).ToVector3(); // the octant's place in the frame (D1)
             Assert.That(Vector3.Distance(expectedLocal, theirs.LocalPosition), Is.LessThan(1e-2f), "no scope transfer, no fade, and no position error at the crossing");
 
             // The planet keeps turning: nothing on it moves in its own coordinates, and its region key stays put.
@@ -191,8 +202,9 @@ namespace Nebula.Tests
                 crate = NetworkPrefabs.Instantiate(_cratePrefab, local, Quaternion.identity, octant.ContentRoot);
                 W1.Instance.SpawnServerDriven(crate, octant);
             });
-            crate.transform.position = local; // frame coordinates in simulation space, the origin still at the centre
             var frame = _planet.Carried.Frame;
+            // Frame coordinates in the simulation space of the crate's own cluster (docs/frame-clusters.md §5).
+            W1.Act(() => { using (PhysicsFrames.Enter(crate)) crate.transform.position = frame.LocalToSimulation(local); });
             WorkerInterestRegion(crate, out ulong keyBefore, out _);
             var localBefore = crate.LocalPosition;
 
