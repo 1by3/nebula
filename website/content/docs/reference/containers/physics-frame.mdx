@@ -31,6 +31,14 @@ public float ClusterReach { get; set; } = 2048f;
 
 The size of a cell of the cluster grid, in metres (`docs/frame-clusters.md` D3): two members closer than this are always simulated in the same cluster, and so in the same physics scene. Set it to the longest physical interaction in the frame: the longest ray cast, lag-compensated shot or physics sensor sweep. Clusters merge as soon as their cells touch and split only when two empty cells lie between their parts (D4). Default 2,048 m. A frame smaller than this never has a second cluster.
 
+### ClusterScenes [#clusterscenes]
+
+```csharp
+public ClusterScenes ClusterScenes { get; set; }
+```
+
+Whether this frame's clusters each simulate in a physics scene of their own (`Nebula.ClusterScenes.Separate`) or all share the frame's one scene, each in its own claim (`Nebula.ClusterScenes.Shared`, `docs/frame-clusters.md` D20). Starts at [`PhysicsFrames.DefaultClusterScenes`](/docs/reference/containers/physics-frames#defaultclusterscenes). Set it before the frame has a second cluster, for example in [`PhysicsFrames.Created`](/docs/reference/containers/physics-frames#created): once it has, a change is ignored with a warning. A frame with one cluster is the same in both modes.
+
 ### Owner [#owner]
 
 ```csharp
@@ -53,7 +61,7 @@ The frame root: every entity and fixed child container inside the frame hangs un
 public Scene Scene { get; }
 ```
 
-The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a test scene factory.
+The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a test scene factory. In a frame whose clusters share a scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)), that one scene.
 
 ### PhysicsScene [#physicsscene]
 
@@ -61,7 +69,7 @@ The Unity scene the frame (its current cluster) simulates in; invalid in the Edi
 public PhysicsScene PhysicsScene { get; }
 ```
 
-The frame's physics scene: where queries about anything inside the frame belong.
+The frame's physics scene: where queries about anything inside the frame belong. In a frame whose clusters share a scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)), that one scene, whatever cluster the caller works in.
 
 ### State [#state]
 
@@ -227,11 +235,65 @@ The cluster a simulation-space position of this frame belongs to. On a worker, e
 public PhysicsScene PhysicsSceneAt(Vector3 position);
 ```
 
-The physics scene that simulates `position` ([`ClusterAtSimulation`](#clusteratsimulation)): where a ray cast or overlap test from that position belongs.
+The physics scene that simulates `position` ([`ClusterAtSimulation`](#clusteratsimulation)): where a ray cast or overlap test from that position belongs. In a frame whose clusters share a scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)), that one scene for any position.
 
 | Parameter | Description |
 | --- | --- |
 | `position` | A position in simulation space, such as a `transform.position` of something in the frame. |
+
+### ClaimExit [#claimexit]
+
+```csharp
+public float ClaimExit(Vector3 origin, Vector3 direction);
+```
+
+How far, in metres, a query from `origin` along `direction` may reach and stay in the region of simulation space its cluster claims (`docs/frame-clusters.md` D12, D20): pass the smaller of this and the query's own length as its maximum distance, and it can never touch another cluster's colliders, even in a frame whose clusters share one scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)). The cluster is the current one inside a callback for an entity, else the one whose claim holds `origin`, else the nearest. From a point a little outside its claim (a fast mover before the next pass grows it), the region is the claim widened by half of [`ClusterReach`](#clusterreach), which still meets no other cluster's cells. A frame with one cluster has no claims: `float.PositiveInfinity`. Allocates nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `origin` | Where the query starts, in simulation space (a `transform.position` of something in the frame). |
+| `direction` | Its direction, any length but zero. |
+
+**Returns:** The distance to the edge of the region, or 0 from a point far outside every claim.
+
+### Raycast [#raycast]
+
+```csharp
+public bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance, int layerMask = Physics.DefaultRaycastLayers, QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal);
+```
+
+A ray cast in [`PhysicsSceneAt`](#physicssceneat) of `origin`, bounded by `maxDistance` and by [`ClaimExit`](#claimexit): it sees only the cluster it starts in.
+
+| Parameter | Description |
+| --- | --- |
+| `origin` | Where the ray starts, in simulation space. |
+| `direction` | Its direction. |
+| `hit` | The first hit, if any. |
+| `maxDistance` | The ray's own length. |
+| `layerMask` | The layers it hits. |
+| `triggers` | Whether it hits triggers. |
+
+**Returns:** Whether it hit something.
+
+### SphereCast [#spherecast]
+
+```csharp
+public bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hit, float maxDistance, int layerMask = Physics.DefaultRaycastLayers, QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal);
+```
+
+A sphere cast in [`PhysicsSceneAt`](#physicssceneat) of `origin`, bounded by `maxDistance` and by [`ClaimExit`](#claimexit) less the radius: it sees only the cluster it starts in.
+
+| Parameter | Description |
+| --- | --- |
+| `origin` | The centre of the sphere at the start, in simulation space. |
+| `radius` | The sphere's radius. |
+| `direction` | Its direction. |
+| `hit` | The first hit, if any. |
+| `maxDistance` | The cast's own length. |
+| `layerMask` | The layers it hits. |
+| `triggers` | Whether it hits triggers. |
+
+**Returns:** Whether it hit something.
 
 ### LocalOf [#localof]
 

@@ -21,6 +21,14 @@ public static int PoolSize = 32;
 
 How many emptied frame scenes are kept for reuse, so a carrier spawning and despawning does not create and unload a scene each time (D13).
 
+### DefaultClusterScenes [#defaultclusterscenes]
+
+```csharp
+public static ClusterScenes DefaultClusterScenes = ClusterScenes.Separate;
+```
+
+The [`PhysicsFrame.ClusterScenes`](/docs/reference/containers/physics-frame#clusterscenes) a frame starts with (`docs/frame-clusters.md` D20): [`ClusterScenes.Separate`](/docs/reference/containers/cluster-scenes#separate) unless changed. Set it before frames are created; a frame created earlier keeps what it had.
+
 ### ClonesVisited, ClonesReposed [#clonesvisited-clonesreposed]
 
 ```csharp
@@ -315,7 +323,7 @@ Client: put a frame held at its simulation pose ([`EndSimulation`](#endsimulatio
 public static bool IsReentry(Component c);
 ```
 
-Whether `c` is reporting contacts again because its entity just changed cluster (`docs/frame-clusters.md` D10): true during the worker tick of the change and the tick after it. Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body moves to another physics scene, for everything it was already touching; a handler that must act once per real entry (a damage zone, a pickup) ignores the call while this is true.
+Whether `c` is reporting contacts again because its entity just changed cluster (`docs/frame-clusters.md` D10): true during the worker tick of the change and the tick after it. Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body moves to another physics scene, for everything it was already touching; a handler that must act once per real entry (a damage zone, a pickup) ignores the call while this is true. In a frame whose clusters share a scene ([`ClusterScenes.Shared`](/docs/reference/containers/cluster-scenes#shared)) a cluster change is a re-pose within the scene, which raises nothing again (D20), so this stays false.
 
 | Parameter | Description |
 | --- | --- |

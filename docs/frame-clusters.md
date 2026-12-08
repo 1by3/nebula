@@ -172,7 +172,9 @@ the tick is not a precaution either: a `MovePosition` queued before a scene move
 on the first step in the new scene every moved body gets `OnCollisionEnter` and `OnTriggerEnter` for what it was
 already touching. Nebula cannot stop Unity raising them. `NetworkIdentity.ChangedClusterAtTick` holds the tick of an
 entity's last cluster change, and `PhysicsFrames.IsReentry(Component)` is true during the step that follows one, so
-a handler that must act once per real entry (a damage zone, a pickup) can ignore the repeat. The analyzer (D9) flags
+a handler that must act once per real entry (a damage zone, a pickup) can ignore the repeat. In a frame whose
+clusters share one scene (D20) a cluster change is a re-pose within the scene: Unity raises nothing again, and
+`IsReentry` stays false. The analyzer (D9) flags
 an `OnTriggerEnter` or `OnCollisionEnter` in worker code that does not check it.
 
 ## 4. Positions and the game
@@ -278,7 +280,9 @@ Nebula's own, in projects that have a `PhysicsFrame`. As built (8d), five rules:
 - NEB0003, arithmetic with `frame.Origin` (use `LocalToSimulation` and `SimulationToLocalPrecise`);
 - NEB0004, `frame.Root`, `Scene`, `PhysicsScene` or `Origin` read outside a `NetworkBehaviour` and outside a
   `PhysicsFrames.Near` scope (D7's ambiguity, found at compile time);
-- NEB0005, off by default: two objects' positions subtracted or measured (use `Offset` or `Distance`).
+- NEB0005, off by default: two objects' positions subtracted or measured (use `Offset` or `Distance`);
+- NEB0006 (NEB-513, D20), a `Raycast`, `SphereCast`, `CapsuleCast` or `BoxCast` of `PhysicsScene` or `Physics` with
+  no maximum distance or an infinite one (bound it, or clamp it with `ClaimExit`).
 
 NEB0001 to NEB0004 are warnings. The rule on two objects' positions, first planned as a warning, is off by default
 because D12 made the common case safe: members of different clusters are at least `ClusterReach` apart in simulation
@@ -290,8 +294,10 @@ distance to something far, which a game turns the rule on for. The planned rule 
 
 - its own frame conversion helpers, if they walk `frame.Root`'s transforms by hand, call §4's precise forms;
 - content parented under a planet's `frame.Root` uses `Attach`;
-- a cached `PhysicsScene` is read live or refreshed in `OnPhysicsSceneChanged`;
-- "the planet's physics scene" looked up by place rather than by entity takes a position.
+- with a scene per cluster (the default): a cached `PhysicsScene` is read live or refreshed in
+  `OnPhysicsSceneChanged`, and "the planet's physics scene" looked up by place rather than by entity takes a position;
+- with one shared scene (D20): every cast is bounded (NEB0006), by its own length or by `ClaimExit`, and the project's
+  broadphase is Automatic Box Pruning.
 
 ## 5. Inside Nebula
 
@@ -646,6 +652,118 @@ about half of it reading their `transform.position`. An entity written 50 km awa
 destination cluster's scene before that tick's physics step, 0.000 mm from where it was written (the write itself,
 in float 50 km out, is 0.98 mm from the target); one moved 10 m is untouched; one flying 300 m/s for 12 km from 200 m
 inside its claim's edge steps within 0.06 mm of 300 m/s every tick, its cluster's origin and claim following it.
+
+## 8f. D20 and as built (NEB-513): one physics scene for a frame's clusters
+
+D13 to D19 are M5's (a scope's open space as a frame), designed on the `feat/frame-clusters-space` branch; they are
+not on this branch yet, and the numbers are kept free for them.
+
+**D20 A frame's clusters may share its one physics scene.** From the game's scale check: 200 bodies each alone in a
+cluster cost a 24.5 to 25.1 ms tick against 6.0 to 6.9 ms in one cluster, 13.4 ms of it stepping scenes (about 66 µs a
+cluster, as §9 measured). Since D12, clusters never overlap in simulation space, so they no longer need a scene each.
+`PhysicsFrame.ClusterScenes` says which: `Separate` (a scene each, as before, and the default) or `Shared` (every
+cluster in the frame's scene, each in its claim). `PhysicsFrames.DefaultClusterScenes` is what a frame starts with; a
+frame's own value may be changed while it has one cluster (in `PhysicsFrames.Created`, say), and a change after that
+is ignored with a warning. A frame of one cluster is the same in both. Which mode is the default is the owner's call
+once both are measured (below).
+
+In a shared frame a cluster is a root and a claim in the frame's scene:
+
+- `NewCluster` takes no scene: the cluster's `Scene` is the first cluster's, and it does not own it, so
+  `ReleaseCluster` returns none and `Simulate` steps the scene once, through the first cluster. A kinematic collider
+  copy of a cluster after the first moves by `MoveKinematic` as in the first (`FrameCluster.SceneSteps`).
+- A member that changes cluster (a merge, a split, a re-claim of its place, `KeepInClaims`, `Attach`) is re-parented
+  under the new root and re-posed; it is never moved to another scene (`MoveToCluster` detaches it only for a scene
+  move). Velocities are kept and sleepers are put back to sleep as before; history and interpolation shift as before.
+- `ChangedCluster` calls `OnOriginShifted`, never `OnPhysicsSceneChanged` (it compares the scenes, which are equal).
+  `PhysicsFrame.ClusterChanged` is raised as before. `NetworkIdentity.ChangedClusterAtTick` still records the change;
+  `IsReentry` is true only when the change moved the entity to another scene.
+- `frame.Scene`, `frame.PhysicsScene` and `frame.PhysicsSceneAt(position)` answer the one scene from anywhere, with no
+  ambiguity warning; a cluster's `Scene` and `PhysicsScene` are the same scene. `Root` and `Origin` still answer for
+  the current cluster and warn as before (D7).
+- Claims are always laid out for a shared frame of several clusters (`ClaimsFor`), even with the test switch
+  `ClaimsEnabled` off: they are all that keeps the clusters apart. The pass lays out a new cluster's claim before
+  its members move into it (as since D12), so no member stands in another cluster's region while behaviours hear of
+  the change.
+- `HistoryRewind` already rewinds only the current cluster's entities (§5); in a shared scene the others stay where
+  they are, beyond reach.
+- Portals look up the scene of the cluster a face is in (`PortalSpaces.SceneOf`), which is the shared scene.
+
+**Isolation is by distance.** A claim holds its cluster's cells padded by half a reach, and claims never meet, so any
+two clusters' cells are at least `ClusterReach` (R) apart along some axis. What that gives, as proven by scenario 87:
+
+- A query that starts inside a cluster's cells and reaches less than R minus h touches no other cluster's colliders,
+  where h is how far a collider of the other cluster stands out past its own member's cells. A member container
+  occupies every cell its box meets (up to `MaxMemberCells`), so a chunk's ground inside its box adds nothing; an
+  entity adds its size; an entity moving between passes adds how far it went since the last one (its cluster's cells
+  are worked out at the pass), at most half a reach before `KeepInClaims` moves it; a member container too large to
+  claim more than its centre cell (warned, 8b) has no bound. In the scenario, through 200 passes with merges, splits,
+  a reservation taken and a re-claim, the closest any collider came to another cluster's cells was 1,998 m at a reach
+  of 2,048 m: a mover at 800 m/s, 49.9 m past its cells between passes. An overlap box reaching R minus the largest
+  overhang from every cell of every cluster found only the cluster's own colliders.
+- A query clamped to the claim it starts in never leaves it. `PhysicsFrame.ClaimExit(origin, direction)` is the
+  distance to that claim's edge along the direction (a slab test, no allocation): the current cluster's claim inside a
+  callback, else the claim that holds `origin`, else the nearest one; from a point outside its claim (a fast mover
+  before the next pass), the claim widened by half a reach, whose edge is the nearest any other cluster's cells come;
+  0 from a point far from every claim; infinity for a frame with one cluster. `PhysicsFrame.Raycast` and
+  `SphereCast` clamp a cast by it. Clamped this way, a collider of another cluster is touched only if it stands out
+  more than half a reach past its member's cells.
+- Analyzer rule NEB0006 reports a cast with no maximum distance or an infinite one (D9).
+
+**What Unity does on an in-scene re-pose** (scenario 87, a stack of three boxes resting on a 65 x 65 mesh ground, the
+lowest in a trigger; Editor, EditMode, `PhysicsScene.Simulate`):
+
+| | Separate | Shared |
+|---|---|---|
+| Re-claim (an origin shift in the scene, both modes) | nothing raised again, no exit; asleep; 0.0000 mm | the same |
+| Merge into another cluster | `OnCollisionEnter`/`OnTriggerEnter` raised again for each box (3), no exit; `OnPhysicsSceneChanged` 3; `IsReentry` true | nothing raised again, no exit; `OnPhysicsSceneChanged` 0; `IsReentry` false |
+| Sleepers, position, fall-through | asleep, 0.0000 mm, none | asleep, 0.0000 mm, none |
+
+Moving a whole cluster's content by the same delta in one scene keeps every contact pair: the pairs are among the
+moved colliders, and their relative poses do not change.
+
+**The broadphase.** Under Sweep and Prune, Unity's default (`ProjectSettings/DynamicsManager.asset`,
+`m_BroadphaseType: 0`, in Nebula's test project and in the first game), the first step after a re-pose sorts every
+moved collider past every collider it crossed. In a scene of its own a cluster moves as one, so nothing is crossed;
+in a shared scene a merge or a re-claim moves colliders kilometres past other clusters'. Measured: 50 chunks (5,550
+colliders) merged 8.4 km into a cluster of 6,000 colliders cost 321 to 465 ms in that step with Sweep and Prune, 1.0
+to 1.3 ms with Automatic Box Pruning (the separate mode's step: 2.6 to 4.2 ms either way). Shared mode therefore wants
+Automatic Box Pruning; in the Editor, Nebula warns once when a frame's clusters first share a scene under Sweep and
+Prune. With Automatic Box Pruning the steady step costs the same as with Sweep and Prune in both modes (within noise).
+
+**Measured** (scenario 87, Editor, one worker, dt 1/30 s; each place a 65 x 65 mesh ground, five boxes asleep on it,
+one body kept awake, as §9; places 24.6 km apart, one cluster each; Sweep and Prune unless said):
+
+| | Separate | Shared |
+|---|---|---|
+| `PhysicsFrames.Simulate`, 1 cluster, median / p95 | 0.07 / 0.12 ms | 0.04 / 0.11 ms |
+| 25 clusters | 1.5 / 2.0 ms | 0.05 to 0.10 / 0.11 to 0.15 ms |
+| 100 clusters | 8.2 / 9.5 ms | 0.16 to 0.18 / 0.22 ms |
+| 198 clusters | 16.5 to 17.1 / 17.4 to 18.0 ms | 0.24 to 0.28 / 0.36 ms |
+| Scenes loaded at 198 clusters | 198 (the Editor runs out of scene culling masks past about 64 preview scenes and logs it; physics is unaffected) | 1 |
+| Attaching 198 places (cluster and scene creation) | 165 to 175 ms | 45 ms |
+| First pass, 198 places | 0.6 ms | 0.7 to 0.8 ms |
+| Unchanged pass, 198 clusters | 0.06 to 0.08 ms | 0.06 to 0.07 ms |
+| Pass with 1 % of places changed (2 of 198) | 0.5 ms | 0.5 to 0.6 ms |
+| `KeepInClaims`, 198 entities, none out | 0.04 to 0.05 ms | 0.04 to 0.05 ms |
+| Merge of 50 chunks into a 6,000-collider cluster: the pass | 33 to 39 ms | 9 to 10 ms |
+| The first step after it, Sweep and Prune | 3.9 to 4.2 ms | 321 to 465 ms |
+| The first step after it, Automatic Box Pruning | 2.6 to 2.7 ms | 1.0 to 1.3 ms |
+| Managed heap growth, 198 places | about 1.2 MB | about 0.2 MB |
+| Native memory growth, 198 places (`Profiler.GetTotalAllocatedMemoryLong`, noisy) | 39 to 129 MB | 8 to 10 MB |
+
+A frame of one cluster steps, passes and allocates the same in both modes; it is bit for bit the same (scenario 83's
+one-cluster comparison runs in both).
+
+**Warnings are keyed on three game frames.** The once-per-call-site warnings (D7's ambiguity, D12's nearest claim)
+key a site on the nearest three stack frames outside Nebula, so one helper called from many places warns for each
+caller; a call Nebula made alone keys on the nearest frame outside the type that called it (`PhysicsFrames.SiteOf`).
+The throttle (one walk per 0.5 s, 64 sites) is unchanged.
+
+**Tests.** Scenarios 82 to 85 run in both modes (each fixture is parametrised by `ClusterScenes`); the assertions that
+differ are the scene of a lone cluster, `OnPhysicsSceneChanged`, `IsReentry` and the ambiguity warning for `Scene` and
+`PhysicsScene`. Scenario 87 (`ConformanceFrameSharedSceneTests`, both modes) holds the measures above; its
+`TheCostsWithBoxPruning` is explicit, because it switches the project's broadphase for its run.
 
 ## 9. Unity facts (from the spike)
 

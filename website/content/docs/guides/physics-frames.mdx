@@ -385,7 +385,7 @@ Only one level of frame is supported for each side of a portal. A body in a fram
 
 ## Simulate a large frame in clusters
 
-A worker can simulate groups of things far apart in one frame, such as two outposts on opposite sides of a planet. Physics in Unity is in floats, so one origin for the whole frame would leave the far group simulated to centimeters, and its bodies would never sleep. Instead, the worker gives each group a **cluster**: a physics scene of its own with its own floating origin near what it simulates. Clients are not affected. A client keeps one cluster per frame.
+A worker can simulate groups of things far apart in one frame, such as two outposts on opposite sides of a planet. Physics in Unity is in floats, so one origin for the whole frame would leave the far group simulated to centimeters, and its bodies would never sleep. Instead, the worker gives each group a **cluster**: its own floating origin near what it simulates, and by default a physics scene of its own. Clients are not affected. A client keeps one cluster per frame.
 
 ### When a frame gets more than one cluster
 
@@ -404,6 +404,40 @@ Each cluster has its own region of simulation space, called its claim: a box aro
 The distance is the farthest corner of the farthest claim; the millimeters are the float spacing there. For comparison, one origin for a planet 400 km across gives 8 to 16 mm at its surface.
 
 When a cluster grows into another's claim, the cluster with fewer colliders moves to a new claim. For its members that is an origin shift: `OnOriginShifted` is called with the delta, which can be tens of kilometers, sleeping bodies stay asleep, and velocities are kept.
+
+### Choose where clusters simulate
+
+By default each cluster has a physics scene of its own. A frame can instead keep all its clusters in its one scene, each in its own claim:
+
+```csharp
+PhysicsFrames.DefaultClusterScenes = ClusterScenes.Shared;   // for frames created from now on
+PhysicsFrames.Created += frame => frame.ClusterScenes = ClusterScenes.Shared;   // or per frame
+```
+
+Set it before a frame has a second cluster. After that, a change is ignored with a warning. A frame with one cluster is the same in both modes.
+
+| | `ClusterScenes.Separate` (default) | `ClusterScenes.Shared` |
+| --- | --- | --- |
+| What keeps clusters apart | Their scenes | Distance: their claims |
+| Physics step | One `Simulate` per cluster | One `Simulate` per frame |
+| A body that changes cluster | Moves to another scene | Is re-parented and re-posed in the same scene |
+| `OnPhysicsSceneChanged` | Called | Never called |
+| `OnCollisionEnter`, `OnTriggerEnter` after a change | Called again; `IsReentry` is true | Not called again; `IsReentry` stays false |
+| `frame.Scene`, `frame.PhysicsScene`, `PhysicsSceneAt` | The cluster's scene | The frame's one scene, from anywhere, with no warning |
+
+With 198 clusters that each hold a mesh ground, five sleeping boxes and one awake body, a worker's physics step took 16.5 ms with a scene each and 0.24 ms with one shared scene, in the Editor.
+
+In a shared scene, a query sees every cluster's colliders. A query that starts inside a cluster's cells and reaches less than `ClusterReach` can't touch another cluster's colliders, unless a collider sticks out more than that past its own member's cells. Bound every cast by its own length. To bound a cast you can't otherwise bound, clamp it to the cluster's claim:
+
+```csharp
+float reach = Mathf.Min(range, frame.ClaimExit(origin, direction));
+frame.PhysicsSceneAt(origin).Raycast(origin, direction, out var hit, reach);
+// or: frame.Raycast(origin, direction, out var hit, range);
+```
+
+`ClaimExit` returns the distance to the edge of the claim that holds `origin` (or of the current cluster's claim inside a callback), `float.PositiveInfinity` for a frame with one cluster, and allocates nothing. `frame.Raycast` and `frame.SphereCast` clamp for you. The analyzer's NEB0006 reports a cast with no maximum distance.
+
+Set **Project Settings > Physics > Broadphase Type** to **Automatic Box Pruning** before you use shared scenes. With Sweep and Prune, Unity's default, the first physics step after a cluster changes takes time for every collider the moved ones passed. Merging 50 chunks with 5,550 colliders into a cluster of 6,000 took 321 ms in that step with Sweep and Prune, and 1.3 ms with Automatic Box Pruning. In the Editor, Nebula warns once when a frame's clusters share a scene under Sweep and Prune.
 
 ### Inside an entity's callback
 
@@ -485,13 +519,25 @@ if (PhysicsFrames.Distance(guard, player) < hearingRange)
 
 ### What your game changes for a large frame
 
+In either mode:
+
 - **Put content in with `Attach`.** Use `frame.Attach(transform, frameLocal)` or parent under `container.ContentRootAt(frameLocal)`, not under `frame.Root` with a position written afterwards. A frame has one root per cluster, and `Attach` picks the right one.
-- **Don't keep a `PhysicsScene`.** A body's scene changes when it moves to another cluster. Read `Identity.PhysicsScene` when you need it, or refresh a stored one in `NetworkBehaviour.OnPhysicsSceneChanged`.
-- **Ignore repeated contacts while `PhysicsFrames.IsReentry` is true.** Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body moves to another physics scene, for everything it was already touching. A damage zone or a pickup should ignore those calls.
 - **Expect large origin shifts.** `OnOriginShifted` and `PhysicsFrame.Shifted` can report a delta of tens of kilometers when a cluster moves to a new claim. Move cached simulation-space positions by it, as for any shift.
 - **Don't compute with `frame.Origin`.** With several clusters it is one cluster's origin, not where the frame's content is. Use `LocalToSimulation` and `SimulationToLocalPrecise`.
 - **Keep member containers small.** Everything in a member container is one cluster. A container wider than about 4 × `ClusterReach` placed directly in the frame joins everything in it and beside it into one cluster, simulated about one origin. Put a planet's ground in as chunks or containers no wider than a few reaches, such as a [hosted chunk grid](#stream-a-planets-ground-around-players). `PhysicsFrames.LargestClusterExtent` reports the largest cluster, and the worker warns past `ClusterExtentWarning` (16 km).
 - **Outside callbacks, give a position or name a cluster.** Use the position-based calls above, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. To move a member that stays in another cluster, do it in the member's own callback, or with `Attach` or `PlaceInFrame`. An entity written far away in its own callback moves to the right cluster before the physics step.
+
+With a scene for each cluster (`ClusterScenes.Separate`):
+
+- **Don't keep a `PhysicsScene`.** A body's scene changes when it moves to another cluster. Read `Identity.PhysicsScene` when you need it, or refresh a stored one in `NetworkBehaviour.OnPhysicsSceneChanged`.
+- **Ignore repeated contacts while `PhysicsFrames.IsReentry` is true.** Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body moves to another physics scene, for everything it was already touching. A damage zone or a pickup should ignore those calls.
+
+With one shared scene (`ClusterScenes.Shared`):
+
+- **Bound every query.** A cast with no maximum distance, or with `Mathf.Infinity`, can reach another cluster. Pass the query's own length, or clamp it with `frame.ClaimExit(origin, direction)`. An overlap test that reaches less than `ClusterReach` from where it starts is safe.
+- **Keep colliders inside their member.** The guarantee counts from a member's cells: a collider that sticks out far past its chunk's box, or a member container too large to claim more than its centre cell, brings another cluster nearer by that much.
+- **Use Automatic Box Pruning** as the project's broadphase, as above.
+- A stored `PhysicsScene` stays right, and contacts are not raised again when a body changes cluster.
 
 ### The analyzer
 
@@ -504,8 +550,9 @@ Nebula ships a Roslyn analyzer, `Runtime/Analyzers/Nebula.Analyzers.dll`. Unity 
 | NEB0003 | `+` or `-` with `frame.Origin`. | `frame.LocalToSimulation(frameLocal)` and `frame.SimulationToLocalPrecise(position)`. |
 | NEB0004 | A read of `frame.Root`, `Scene`, `PhysicsScene` or `Origin` outside a `NetworkBehaviour` and outside a `using (PhysicsFrames.Near(...))` block or `using var` declaration. | `frame.PhysicsSceneAt(position)`, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. |
 | NEB0005 | Off by default. The `position`s of two different transforms or rigidbodies subtracted or passed to `Vector3.Distance`. | `PhysicsFrames.Offset` and `PhysicsFrames.Distance`. |
+| NEB0006 | A `Raycast`, `SphereCast`, `CapsuleCast` or `BoxCast` of `PhysicsScene` or `Physics` (and their `All` and `NonAlloc` forms) with no maximum distance, or with `Mathf.Infinity`, `float.PositiveInfinity` or `float.MaxValue`. | The cast's own length, or `Mathf.Min(length, frame.ClaimExit(origin, direction))`. |
 
-NEB0001 to NEB0004 are warnings. NEB0005 is off because claims make a nearness test on raw positions safe: two things in different clusters are always at least `ClusterReach` apart, so they never read as near. It is worth turning on where you need the direction or exact distance to something that may be far:
+NEB0001 doesn't apply to a frame whose clusters share one scene: its scene never changes. NEB0001 to NEB0004 and NEB0006 are warnings. NEB0005 is off because claims make a nearness test on raw positions safe: two things in different clusters are always at least `ClusterReach` apart, so they never read as near. It is worth turning on where you need the direction or exact distance to something that may be far:
 
 ```ini
 # .editorconfig

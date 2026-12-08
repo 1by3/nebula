@@ -1,6 +1,6 @@
 # Frame analyzer: warnings for code that breaks when a frame has several clusters
 
-A physics frame (a planet, say) can be simulated as several clusters on one worker. Each cluster has its own Unity physics scene and its own region of simulation space (`docs/frame-clusters.md`). Some code that is right for one cluster is wrong for several. The analyzer finds that code at compile time.
+A physics frame (a planet, say) can be simulated as several clusters on one worker. Each cluster has its own region of simulation space and, by default, its own Unity physics scene (`docs/frame-clusters.md`). Some code that is right for one cluster is wrong for several. The analyzer finds that code at compile time.
 
 It ships in the package as `Runtime/Analyzers/Nebula.Analyzers.dll` with the `RoslynAnalyzer` label. Unity applies it to every assembly that references `Nebula.Runtime`. It does nothing in assemblies whose name starts with `Nebula`, and nothing in a project that has no `Nebula.PhysicsFrame`. Generated code is skipped. The diagnostics are in the category `Nebula.Frames`. The source is `Packages/com.1by3.nebula/Analyzers~/Nebula.Analyzers`; `Tools/build-analyzers.ps1` rebuilds the DLL.
 
@@ -28,11 +28,11 @@ Or set the severity in a ruleset (`<Rule Id="NEB0004" Action="None" />`). Use `w
 
 **Flags** a field (instance or static) or an auto-property of type `PhysicsScene`, or of an array, `List<PhysicsScene>` or `Dictionary<K, PhysicsScene>`. Locals and parameters are fine. A type that overrides `OnPhysicsSceneChanged` is not flagged.
 
-**Why.** When Nebula moves an object to another cluster, its physics scene changes. A stored scene still points at the old one.
+**Why.** When Nebula moves an object to another cluster, its physics scene changes. A stored scene still points at the old one. This is so only while each cluster has a scene of its own (`ClusterScenes.Separate`, the default): in a frame whose clusters share one scene (`ClusterScenes.Shared`, `docs/frame-clusters.md` D20) the scene never changes, and the warning can be silenced.
 
 **Write instead.** Read `NetworkIdentity.PhysicsScene` or `PhysicsFrame.PhysicsSceneAt(position)` when you need the scene. Or keep the field and refresh it in `OnPhysicsSceneChanged`.
 
-**Message.** A stored PhysicsScene goes stale when Nebula moves the object to another cluster. Read NetworkIdentity.PhysicsScene or PhysicsFrame.PhysicsSceneAt(position) when you need it, or refresh this in OnPhysicsSceneChanged.
+**Message.** A stored PhysicsScene goes stale when Nebula moves the object to another cluster of a frame whose clusters have scenes of their own. Read NetworkIdentity.PhysicsScene or PhysicsFrame.PhysicsSceneAt(position) when you need it, or refresh this in OnPhysicsSceneChanged. A frame whose clusters share one scene (ClusterScenes.Shared) never changes it.
 
 ## NEB0002: content parented under a frame's root (warning)
 
@@ -84,3 +84,13 @@ dotnet_diagnostic.NEB0005.severity = suggestion
 ```
 
 Use `warning` to make it show in the Console. In a ruleset: `<Rule Id="NEB0005" Action="Info" />`.
+
+## NEB0006: unbounded physics cast (warning)
+
+**Flags** a call of `Raycast`, `SphereCast`, `CapsuleCast` or `BoxCast` (and their `All` and `NonAlloc` forms) on `UnityEngine.PhysicsScene` or `UnityEngine.Physics` that passes no `maxDistance` (the default is infinite, or the overload has none), or passes a constant `Mathf.Infinity`, `float.PositiveInfinity` or `float.MaxValue`. A variable is not followed: `Raycast(o, d, range)` is fine whatever `range` holds. `Linecast` and overlap tests are bounded by their arguments and not flagged.
+
+**Why.** In a frame whose clusters share one physics scene (`ClusterScenes.Shared`, `docs/frame-clusters.md` D20), clusters are kept apart by distance alone: at least `ClusterReach` between any two clusters' cells. A query bounded by less than that cannot reach another cluster; an unbounded one can.
+
+**Write instead.** The query's own length. Where there is none, clamp it to the cluster's claim: `Mathf.Min(length, frame.ClaimExit(origin, direction))`, or call `frame.Raycast` and `frame.SphereCast`, which clamp for you.
+
+**Message.** This cast has no maximum distance, so in a frame whose clusters share one physics scene it can reach another cluster's colliders. Bound it by the query's own length, or clamp it with PhysicsFrame.ClaimExit(origin, direction).
