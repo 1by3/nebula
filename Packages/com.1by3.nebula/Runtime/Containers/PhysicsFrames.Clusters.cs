@@ -149,10 +149,18 @@ namespace Nebula
         /// </summary>
         private static void CellsOfMember(Transform t, Double3 p, double reach, List<Vector3Int> into)
         {
+            Container box = null;
+            if (t != null) t.TryGetComponent(out box);
+            CellsOfMember(t, box, p, reach, into);
+        }
+
+        /// <summary><see cref="CellsOfMember(Transform, Double3, double, List{Vector3Int})"/> with the member's container (or null) already known.</summary>
+        private static void CellsOfMember(Transform t, Container box, Double3 p, double reach, List<Vector3Int> into)
+        {
             into.Clear();
             var cell = CellOf(p, reach);
             into.Add(cell);
-            if (t == null || !t.TryGetComponent<Container>(out var box)) return;
+            if (t == null || box == null) return;
             var h = box.Size * 0.5f;
             if (h.x <= 0f && h.y <= 0f && h.z <= 0f) return;
             var r = t.localRotation;
@@ -167,6 +175,11 @@ namespace Nebula
             var lo = CellOf(c - e, reach);
             var hi = CellOf(c + e, reach);
             long n = (long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+            if (n > MaxMemberCells && !box.WarnedLargeMember)
+            {
+                box.WarnedLargeMember = true;
+                NebulaLog.Warn($"{box.ContainerId} is a member of a physics frame {box.Size.x / 1000f:0.#} x {box.Size.y / 1000f:0.#} x {box.Size.z / 1000f:0.#} km across, more than {MaxMemberCells} cells of the frame's ClusterReach ({reach:0} m): it is grouped by its centre alone, and everything in it is always simulated in one cluster, at the precision of its distance from that cluster's origin (docs/frame-clusters.md 8b). Put large regions in the frame as chunks or smaller containers.");
+            }
             if (n <= 1 || n > MaxMemberCells) return;
             for (int x = lo.x; x <= hi.x; x++)
                 for (int y = lo.y; y <= hi.y; y++)
@@ -175,6 +188,25 @@ namespace Nebula
                         var k = new Vector3Int(x, y, z);
                         if (k != cell) into.Add(k);
                     }
+        }
+
+        /// <summary>Read the cluster's members afresh into <see cref="FrameCluster.Infos"/> when Nebula changed them or their count changed.</summary>
+        private static void EnsureInfos(FrameCluster c)
+        {
+            var root = c.Root;
+            var infos = c.Infos;
+            if (root == null) { infos.Clear(); return; }
+            int count = root.childCount;
+            if (!c.InfosDirty && infos.Count == count) return;
+            c.InfosDirty = false;
+            infos.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                var t = root.GetChild(i);
+                t.TryGetComponent(out Container box);
+                t.TryGetComponent(out NetworkIdentity id);
+                infos.Add(new FrameCluster.MemberInfo { T = t, Box = box, Id = id, Position = c.MemberOrigin + t.localPosition });
+            }
         }
 
         /// <summary>Work out a cluster's cells from its members when they are not known.</summary>
@@ -312,6 +344,7 @@ namespace Nebula
             if (from != null && from != cluster) MoveToCluster(frame, t, cluster);
             else if (t.parent != cluster.Root) t.SetParent(cluster.Root, false);
             t.SetLocalPositionAndRotation(cluster.ToMember(frameLocal), localRotation);
+            cluster.InfosDirty = true;
             NoteCells(frame, cluster, t, frameLocal);
         }
 
@@ -465,6 +498,8 @@ namespace Nebula
             frame._primary = null; // counted again on the next ask
             EndRebase();
             ContainerRegistry.RefreshCaches();
+            to.InfosDirty = true;
+            for (int i = 0; i < froms.Count; i++) froms[i].InfosDirty = true;
             for (int i = 0; i < froms.Count; i++) frame.RaiseClusterChanged(froms[i], to);
         }
 
@@ -523,16 +558,20 @@ namespace Nebula
                     frame.SincePass = 0;
                     PassOver(frame);
                 }
-                else
-                {
-                    // Between passes each cluster's origin still follows what it simulates every tick, as the frame's
-                    // did before clusters; only the regrouping waits for the pass.
-                    if (ReleaseEmpty(frame) > 1) frame._primary = null; // authority changes between passes too
-                    using (Enter((FrameCluster)null)) Origins(frame);
-                }
+                else OriginStep(frame);
                 largest = Math.Max(largest, frame.LargestExtent);
             }
             LargestClusterExtent = largest;
+        }
+
+        /// <summary>
+        /// The step every tick between passes: each cluster's origin still follows what it simulates, as the frame's did
+        /// before clusters; only the regrouping waits for the pass. Allocates nothing unless an origin shifts.
+        /// </summary>
+        internal static void OriginStep(PhysicsFrame frame)
+        {
+            if (ReleaseEmpty(frame) > 1) frame._primary = null; // authority changes between passes too
+            using (Enter((FrameCluster)null)) Origins(frame);
         }
 
         /// <summary>Give back the clusters after the first that hold nothing (D13); how many clusters are left.</summary>
@@ -554,14 +593,94 @@ namespace Nebula
         {
             double reach = ReachOf(frame);
             var clusters = frame.Clusters;
+            // A cluster left with no members goes, its scene back to the pool (D13).
+            ReleaseEmpty(frame);
+            if (!CanAddClusters(frame))
+            {
+                // One cluster for good: nothing to regroup; its cells are worked out if anything asks.
+                for (int c = 0; c < clusters.Count; c++)
+                {
+                    var cluster = clusters[c];
+                    cluster.CellsDirty = true;
+                    // Where the members are now, for an origin with nothing simulated to follow.
+                    EnsureInfos(cluster);
+                    var infos = cluster.Infos;
+                    for (int m = 0; m < infos.Count; m++)
+                    {
+                        var info = infos[m];
+                        if (info.T == null) continue;
+                        info.Position = cluster.MemberOrigin + info.T.localPosition;
+                        infos[m] = info;
+                    }
+                }
+                frame.PassesSkipped++;
+            }
+            else
+            {
+                // Nothing changed cell, came or went since a pass that settled: no regrouping, and nothing allocated.
+                ulong digest = Digest(frame, reach);
+                if (digest == frame.SettledCells) frame.PassesSkipped++;
+                else
+                {
+                    frame.PassesRegrouped++;
+                    frame.SettledCells = HashAndRegroup(frame, reach) ? 0UL : digest;
+                }
+            }
+            Origins(frame);
+            // The frame answers for its cluster with the most authoritative entities when no cluster is current.
+            if (clusters.Count > 1) CountAuthoritative(frame);
+            else frame._primary = null;
+        }
+
+        /// <summary>
+        /// A digest of every member's cluster, identity and cells (<see cref="PhysicsFrame.SettledCells"/>): never 0.
+        /// Allocates nothing.
+        /// </summary>
+        private static ulong Digest(PhysicsFrame frame, double reach)
+        {
+            ulong h = 0x243F6A8885A308D3UL;
+            var clusters = frame.Clusters;
+            for (int c = 0; c < clusters.Count; c++)
+            {
+                var cluster = clusters[c];
+                h = Mix(h, c);
+                EnsureInfos(cluster);
+                var infos = cluster.Infos;
+                h = Mix(h, infos.Count);
+                for (int m = 0; m < infos.Count; m++)
+                {
+                    var info = infos[m];
+                    if (info.T == null) { h = Mix(h, -1); continue; }
+                    info.Position = cluster.MemberOrigin + info.T.localPosition;
+                    infos[m] = info;
+                    h = Mix(h, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(info.T));
+                    CellsOfMember(info.T, info.Box, info.Position, reach, _memberCells);
+                    for (int k = 0; k < _memberCells.Count; k++)
+                    {
+                        var cell = _memberCells[k];
+                        h = Mix(Mix(Mix(h, cell.x), cell.y), cell.z);
+                    }
+                }
+            }
+            _memberCells.Clear();
+            return h == 0UL ? 1UL : h;
+        }
+
+        private static ulong Mix(ulong h, long v)
+        {
+            h = (h ^ (ulong)v) * 0x9E3779B97F4A7C15UL;
+            return h ^ (h >> 29);
+        }
+
+        /// <summary>Steps 1 to 3 of the pass; whether any member moved to another cluster.</summary>
+        private static bool HashAndRegroup(PhysicsFrame frame, double reach)
+        {
+            var clusters = frame.Clusters;
             _pass.Clear();
             _cellIndex.Clear();
             _cells.Clear();
             _cellCluster.Clear();
             _cellMixed.Clear();
-            // A cluster left with no members goes, its scene back to the pool (D13).
-            for (int c = clusters.Count - 1; c > 0; c--)
-                if (clusters[c].Root == null || clusters[c].Root.childCount == 0) ReleaseCluster(clusters[c]);
             // 1. Hash every member to its cell.
             for (int c = 0; c < clusters.Count; c++)
             {
@@ -595,12 +714,9 @@ namespace Nebula
                 _memberCells.Clear();
             }
             // 2 and 3, unless every member is in one cluster in cells that all touch (every small frame).
-            if (CanAddClusters(frame) && _cells.Count > 1 && !OneTouchingGroup(clusters.Count)) Regroup(frame);
+            bool moved = _cells.Count > 1 && !OneTouchingGroup(clusters.Count) && Regroup(frame);
             _pass.Clear();
-            Origins(frame);
-            // The frame answers for its cluster with the most authoritative entities when no cluster is current.
-            if (clusters.Count > 1) CountAuthoritative(frame);
-            else frame._primary = null;
+            return moved;
         }
 
         /// <summary>Step 4 of the pass: each cluster's origin about the centre of its bounds (D19), and the extent warning.</summary>
@@ -656,8 +772,8 @@ namespace Nebula
             if (a != b) _union[Math.Max(a, b)] = Math.Min(a, b);
         }
 
-        /// <summary>Steps 1 to 3 of the pass for a frame whose members are not all in one touching group.</summary>
-        private static void Regroup(PhysicsFrame frame)
+        /// <summary>Steps 2 and 3 of the pass for a frame whose members are not all in one touching group; whether anything moved.</summary>
+        private static bool Regroup(PhysicsFrame frame)
         {
             // Label the groups: cells that touch always connect (a merge, D4); cells two apart stay connected while one
             // cluster holds both (a split needs two empty cells between the parts).
@@ -692,7 +808,7 @@ namespace Nebula
             bool any = false;
             foreach (var kv in groupClusters) if (kv.Value.Count > 1) { any = true; break; }
             if (!any) foreach (var kv in clusterGroups) if (kv.Value.Count > 1) { any = true; break; }
-            if (!any) return;
+            if (!any) return false;
 
             // What moving costs is the collider GameObjects under what moves (D11): counted now, per cluster and group.
             var colliders = new Dictionary<(FrameCluster, int), long>();
@@ -773,6 +889,7 @@ namespace Nebula
                 var cluster = frame.Clusters[c];
                 if (cluster.Root == null || cluster.Root.childCount == 0) ReleaseCluster(cluster);
             }
+            return batches.Count > 0;
         }
 
         /// <summary>
@@ -784,31 +901,32 @@ namespace Nebula
         {
             min = new Double3(double.MaxValue, double.MaxValue, double.MaxValue);
             max = new Double3(double.MinValue, double.MinValue, double.MinValue);
-            var root = c.Root;
+            EnsureInfos(c);
+            var infos = c.Infos;
             bool simulated = false;
-            for (int i = 0; i < root.childCount; i++)
+            for (int i = 0; i < infos.Count; i++)
             {
-                var t = root.GetChild(i);
-                if (t.TryGetComponent<NetworkIdentity>(out var id) && id.HasAuthority)
+                var info = infos[i];
+                if (info.T == null) continue;
+                if (info.Id != null && info.Id.HasAuthority)
+                    Grow(ref min, ref max, ref simulated, c.MemberOrigin + info.T.localPosition);
+                if (info.Box != null)
                 {
-                    Grow(ref min, ref max, ref simulated, c.MemberOrigin + t.localPosition);
-                }
-                if (t.TryGetComponent<Container>(out var box))
-                {
-                    var entities = box.Entities;
+                    var entities = info.Box.Entities;
                     for (int e = 0; e < entities.Count; e++)
                     {
                         var entity = entities[e];
-                        if (entity == null || !entity.HasAuthority || !entity.transform.IsChildOf(t)) continue;
+                        if (entity == null || !entity.HasAuthority) continue;
                         // The cluster's root is at the identity in its scene: a world position there is root-local.
                         Grow(ref min, ref max, ref simulated, c.MemberOrigin + entity.transform.position);
                     }
                 }
             }
             if (simulated) return;
-            for (int i = 0; i < root.childCount; i++)
+            // Nothing simulated here: about the members, where the last pass read them (they move with nothing driving them).
+            for (int i = 0; i < infos.Count; i++)
             {
-                var p = c.MemberOrigin + root.GetChild(i).localPosition;
+                var p = infos[i].Position;
                 min = new Double3(Math.Min(min.X, p.X), Math.Min(min.Y, p.Y), Math.Min(min.Z, p.Z));
                 max = new Double3(Math.Max(max.X, p.X), Math.Max(max.Y, p.Y), Math.Max(max.Z, p.Z));
             }
@@ -837,23 +955,27 @@ namespace Nebula
             {
                 var cluster = clusters[c];
                 int n = 0, all = 0;
-                var root = cluster.Root;
-                int count = root != null ? root.childCount : 0;
+                EnsureInfos(cluster);
+                var infos = cluster.Infos;
+                int count = infos.Count;
                 for (int i = 0; i < count; i++)
                 {
-                    var t = root.GetChild(i);
-                    if (t.TryGetComponent<NetworkIdentity>(out var id))
+                    var info = infos[i];
+                    if (info.Id != null)
                     {
                         all++;
-                        if (id.HasAuthority) n++;
+                        if (info.Id.HasAuthority) n++;
                     }
-                    if (t.TryGetComponent<Container>(out var box))
-                        for (int e = 0; e < box.Entities.Count; e++)
+                    if (info.Box != null)
+                    {
+                        var entities = info.Box.Entities;
+                        for (int e = 0; e < entities.Count; e++)
                         {
-                            if (box.Entities[e] == null) continue;
+                            if (entities[e] == null) continue;
                             all++;
-                            if (box.Entities[e].HasAuthority) n++;
+                            if (entities[e].HasAuthority) n++;
                         }
+                    }
                 }
                 cluster.Authoritative = n;
                 // The most authoritative entities; then the most entities (ghosts too); then the most members.

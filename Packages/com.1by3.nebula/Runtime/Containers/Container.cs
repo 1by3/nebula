@@ -377,6 +377,9 @@ namespace Nebula
         internal long CostGatewayBytes;
         internal bool CostTracked;
 
+        /// <summary>Whether the worker has warned that this box is too large to group by its cells in its frame (docs/frame-clusters.md 8b).</summary>
+        internal bool WarnedLargeMember;
+
         /// <summary>State string of the control-plane lease as last applied ("" when there is none). See <see cref="Nebula.LeaseState"/>.</summary>
         public string LeaseState { get; internal set; } = "";
 

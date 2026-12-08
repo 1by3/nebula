@@ -225,6 +225,21 @@ namespace Nebula
         /// <summary>Authoritative entities counted in the cluster at the last pass: the frame answers for the cluster with the most when no cluster is current.</summary>
         internal int Authoritative;
 
+        /// <summary>What the pass knows of one member without asking Unity again: its components and its frame-local place when last read.</summary>
+        internal struct MemberInfo
+        {
+            public Transform T;
+            public Container Box;
+            public NetworkIdentity Id;
+            public Double3 Position;
+        }
+
+        /// <summary>The members as the pass last read them (<see cref="PhysicsFrames"/>' cluster pass); rebuilt when <see cref="InfosDirty"/> or the root's child count changed.</summary>
+        internal readonly List<MemberInfo> Infos = new List<MemberInfo>();
+
+        /// <summary>Members came or went through Nebula since <see cref="Infos"/> was read.</summary>
+        internal bool InfosDirty = true;
+
         /// <summary>The cluster was released: its members went elsewhere and its scene back to the pool.</summary>
         public bool Released { get; internal set; }
 
@@ -286,6 +301,16 @@ namespace Nebula
 
         /// <summary>Ticks since the last cluster pass over this frame (<see cref="PhysicsFrames.ClusterPassTicks"/>).</summary>
         internal int SincePass;
+
+        /// <summary>
+        /// A digest of every member's cluster and cells at the last pass that regrouped nothing (0: none yet). A pass
+        /// that finds the same digest skips the regrouping: no member changed cell, none came or went, and the
+        /// arrangement was already settled.
+        /// </summary>
+        internal ulong SettledCells;
+
+        /// <summary>How many passes skipped the regrouping, and how many ran it (tests and profiling).</summary>
+        internal int PassesSkipped, PassesRegrouped;
 
         /// <summary>When the frame last warned of a cluster larger than <see cref="PhysicsFrames.ClusterExtentWarning"/> (realtime seconds).</summary>
         internal float WarnedAt = float.NegativeInfinity;
@@ -579,6 +604,7 @@ namespace Nebula
             var written = cluster.ToMember(frameLocal);
             t.SetLocalPositionAndRotation(written, localRotation);
             cluster.Anchors[t] = new FrameCluster.Anchor { FrameLocal = frameLocal, Written = written };
+            cluster.InfosDirty = true;
             PhysicsFrames.NoteCells(this, cluster, t, frameLocal);
         }
 
