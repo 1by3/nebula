@@ -391,6 +391,7 @@ namespace Nebula.Tests
             var frame = Frame;
             var random = new System.Random(505);
             var made = new List<GameObject>();
+            var places = new List<Double3>();
             try
             {
                 for (int p = 0; p < 200; p++)
@@ -401,28 +402,254 @@ namespace Nebula.Tests
                     {
                         var go = new GameObject("member");
                         made.Add(go);
-                        frame.Attach(go.transform, centre + new Double3(256.0 * (i % 5 - 2), 0.0, 256.0 * (i / 5 - 2)));
+                        var at = centre + new Double3(256.0 * (i % 5 - 2), 0.0, 256.0 * (i / 5 - 2));
+                        places.Add(at);
+                        frame.Attach(go.transform, at);
                     }
                 }
-                var first = System.Diagnostics.Stopwatch.StartNew();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 PhysicsFrames.PassOver(frame);
-                first.Stop();
-                const int passes = 20;
-                var steady = System.Diagnostics.Stopwatch.StartNew();
+                double first = watch.Elapsed.TotalMilliseconds;
+                PhysicsFrames.PassOver(frame); // settles: the first pass moved members, this one finds nothing to move
+
+                // Unchanged: no member changed cell, none came or went.
+                int skipped = frame.PassesSkipped;
+                const int passes = 50;
+                watch.Restart();
                 for (int i = 0; i < passes; i++) PhysicsFrames.PassOver(frame);
-                steady.Stop();
+                double unchanged = watch.Elapsed.TotalMilliseconds / passes;
+                Assert.AreEqual(skipped + passes, frame.PassesSkipped, "an unchanged pass skips the regrouping");
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                PhysicsFrames.PassOver(frame);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert.That(() => PhysicsFrames.PassOver(frame), UnityEngine.TestTools.Constraints.ConstraintExtensions.AllocatingGCMemory(Is.Not), "an unchanged pass allocates nothing");
+
+                // The step every tick between passes, on its own.
+                const int steps = 200;
+                watch.Restart();
+                for (int i = 0; i < steps; i++) PhysicsFrames.OriginStep(frame);
+                double step = watch.Elapsed.TotalMilliseconds / steps;
+                Assert.That(() => PhysicsFrames.OriginStep(frame), UnityEngine.TestTools.Constraints.ConstraintExtensions.AllocatingGCMemory(Is.Not), "the origin step allocates nothing");
+
+                // 1 % of the members (50) step into the next cell along x and back, a pass after each move.
+                const int rounds = 10;
+                double changed = 0.0;
+                for (int round = 0; round < rounds; round++)
+                {
+                    double dx = round % 2 == 0 ? Reach : 0.0;
+                    for (int i = 0; i < 50; i++)
+                    {
+                        int m = i * 100;
+                        frame.Attach(made[m].transform, places[m] + new Double3(dx, 0.0, 0.0));
+                    }
+                    watch.Restart();
+                    PhysicsFrames.PassOver(frame);
+                    changed += watch.Elapsed.TotalMilliseconds;
+                }
+                changed /= rounds;
+
                 int members = 0;
                 foreach (var c in frame.Clusters) members += c.Members.Count;
-                double ms = steady.Elapsed.TotalMilliseconds / passes;
-                TestContext.WriteLine($"{members} members in {frame.Clusters.Count} clusters: the first pass {first.Elapsed.TotalMilliseconds:0.00} ms, then {ms:0.000} ms a pass");
+                TestContext.WriteLine($"{members} members in {frame.Clusters.Count} clusters: the first pass {first:0.00} ms; unchanged {unchanged:0.000} ms a pass, " +
+                                      $"{allocated} bytes allocated; 1 % changed cell {changed:0.000} ms a pass; the origin step {step:0.000} ms a tick");
                 Assert.AreEqual(5000, members, "every member is in a cluster");
                 Assert.That(frame.Clusters.Count, Is.InRange(150, 200), "about one cluster per place (a few places overlap)");
-                Assert.That(ms, Is.LessThan(25.0), "a pass over 5,000 members costs a few milliseconds every 8 ticks");
+                Assert.AreEqual(0L, allocated, "an unchanged pass allocates nothing");
+                Assert.That(unchanged, Is.LessThan(5.0), "an unchanged pass over 5,000 members is a digest of their cells (generous bound)");
+                Assert.That(step, Is.LessThan(5.0), "the origin step every tick is a bounds check per cluster (generous bound)");
+                Assert.That(changed, Is.LessThan(40.0), "a pass that regroups 5,000 members (generous bound)");
             }
             finally
             {
                 foreach (var go in made) if (go != null) Object.DestroyImmediate(go);
             }
+        }
+
+        // ------------------------------------------------------------------------------------ the origin: bounds, not mean
+
+        [Test]
+        public void AClustersOriginIsTheCentreOfWhatItSimulatesNotTheMean()
+        {
+            // One cluster 6 km long: a crowd of twenty at one end, a lone crate at the other, bare ground between.
+            var crowdChunk = AddGroundChunk(8260, new Vector3(3000f, 204_800f, 0f));
+            AddGroundChunk(8261, new Vector3(0f, 204_800f, 0f));
+            var loneChunk = AddGroundChunk(8262, new Vector3(-3000f, 204_800f, 0f));
+            var crowd = new List<NetworkIdentity>();
+            for (int i = 0; i < 20; i++) crowd.Add(CrateOnGround(crowdChunk, -10f + 5f * (i % 5), -10f + 5f * (i / 5)));
+            var lone = CrateOnGround(loneChunk, 0f, 0f);
+            Tick(2 * PhysicsFrames.ClusterPassTicks);
+            var cluster = Frame.ClusterOf(lone);
+            Assert.AreSame(cluster, Frame.ClusterOf(crowd[0]), "one cluster: its cells touch end to end");
+            double mean = 0.0;
+            foreach (var e in crowd) mean += e.FramePosition.X;
+            mean = (mean + lone.FramePosition.X) / (crowd.Count + 1);
+            TestContext.WriteLine($"origin {cluster.Origin}; the entities' mean x {mean:0} m, their bounds' centre x about 0 m");
+            Assert.That(mean, Is.GreaterThan(2500.0), "the mean is by the crowd");
+            Assert.That(Math.Abs(cluster.Origin.X), Is.LessThanOrEqualTo(PhysicsFrames.OriginShiftStep), "the origin is at the centre of their bounds, not pulled to the crowd");
+        }
+
+        // ------------------------------------------------------------------------------------ history rewind in a frame of clusters
+
+        /// <summary>A target crate with no gravity or damping, put directly in the planet's frame at <paramref name="at"/>.</summary>
+        private NetworkIdentity Target(Double3 at, bool kinematic)
+        {
+            var target = W1.SpawnServerDriven(_moverPrefab, _planet.Carried, Vector3.zero, Quaternion.identity);
+            var body = target.GetComponent<Rigidbody>();
+            body.useGravity = false;
+            body.linearDamping = 0f;
+            body.angularDamping = 0f;
+            body.isKinematic = kinematic;
+            W1.Act(() => target.PlaceInFrame(_planet.Carried, at, Quaternion.identity));
+            return target;
+        }
+
+        /// <summary>Rewind the shooter's scene to <paramref name="tick"/> as a lag-compensated query would; read the target's frame-local place then, and whether the other body moved.</summary>
+        private void RewindFor(NetworkIdentity shooter, uint tick, NetworkIdentity target, NetworkIdentity other, out Double3 targetThen, out FrameCluster targetClusterThen, out bool otherMoved, out int posed)
+        {
+            var otherAt = other.transform.position;
+            var otherTurn = other.transform.rotation;
+            Double3 then = default;
+            FrameCluster cluster = null;
+            bool moved = false;
+            int n = 0;
+            W1.Act(() =>
+            {
+                using (PhysicsFrames.Enter(shooter))
+                using (var rewind = HistoryRewind.Begin(W1.Instance, shooter.InstanceId, tick, null, shooter, _planet.Carried))
+                {
+                    n = rewind.Posed;
+                    then = Frame.LocalOf(target.transform);
+                    cluster = Frame.ClusterOf(target);
+                    moved = other.transform.position != otherAt || other.transform.rotation != otherTurn;
+                }
+            });
+            targetThen = then;
+            targetClusterThen = cluster;
+            otherMoved = moved || other.transform.position != otherAt;
+            posed = n;
+        }
+
+        [Test]
+        public void ARewindInOneClusterPosesTheTargetThereAndLeavesTheOtherClusterAlone()
+        {
+            StateHistory.WindowTicks = 64;
+            var town = AddGroundChunk(8270, new Vector3(0f, 204_800f, 0f));
+            var away = AddGroundChunk(8271, new Vector3(100_000f, 204_800f, 0f));
+            var shooter = CrateOnGround(town, -20f, 0f);
+            var unrelated = CrateOnGround(away, 0f, 0f);
+            var start = new Double3(10.0, 204_810.0, 30.0);
+            var target = Target(start, kinematic: true);
+            var truth = new Dictionary<uint, Double3>();
+            for (int i = 0; i < 24; i++)
+            {
+                var p = start + new Double3(1.5 * i, 0.0, -0.5 * i);
+                W1.Act(() => target.PlaceInFrame(_planet.Carried, p, Quaternion.identity));
+                uint t = _tick;
+                Tick(1);
+                truth[t] = target.FramePosition;
+            }
+            var shooterCluster = Frame.ClusterOf(shooter);
+            Assert.AreSame(shooterCluster, Frame.ClusterOf(target), "the shooter and the target share a cluster");
+            Assert.AreNotSame(shooterCluster, Frame.ClusterOf(unrelated), "the unrelated body 100 km away is in another");
+            uint at = _tick - 12;
+            RewindFor(shooter, at, target, unrelated, out var then, out var thenCluster, out bool otherMoved, out int posed);
+            double error = Distance(then, truth[at]);
+            TestContext.WriteLine($"rewound to tick {at}: target {error * 1000:0.000} mm from where it was, {posed} posed, the other cluster's body moved: {otherMoved}");
+            Assert.AreSame(shooterCluster, thenCluster, "posed in the shooter's cluster");
+            Assert.That(error, Is.LessThan(1e-3), "at its frame-local place at that tick, to the millimetre");
+            Assert.IsFalse(otherMoved, "nothing in the other cluster is touched");
+            Assert.That(Distance(target.FramePosition, truth[_tick - 1]), Is.LessThan(1e-3), "and put back afterwards");
+        }
+
+        [Test]
+        public void ARewindToBeforeTheTargetMergedIntoTheShootersClusterPosesItWhereItWas()
+        {
+            StateHistory.WindowTicks = 64;
+            var town = AddGroundChunk(8280, new Vector3(0f, 204_800f, 0f));
+            var away = AddGroundChunk(8281, new Vector3(100_000f, 204_800f, 0f));
+            var shooter = CrateOnGround(town, -20f, 0f);
+            var unrelated = CrateOnGround(away, 0f, 0f);
+            // 6.2 km out, two empty cells from the town: a cluster of its own; flying at the town at 400 m/s.
+            var target = Target(new Double3(6200.0, 204_810.0, 0.0), kinematic: false);
+            target.GetComponent<Rigidbody>().linearVelocity = new Vector3(-400f, 0f, 0f);
+            var shooterCluster = Frame.ClusterOf(shooter);
+            Assert.AreNotSame(shooterCluster, Frame.ClusterOf(target), "the target starts in a cluster of its own");
+            var truth = new Dictionary<uint, Double3>();
+            uint mergedAt = 0;
+            for (int i = 0; i < 600 && mergedAt == 0; i++)
+            {
+                uint t = _tick;
+                Tick(1);
+                truth[t] = target.FramePosition;
+                if (Frame.ClusterOf(target) == shooterCluster) mergedAt = t;
+            }
+            Assert.AreNotEqual(0u, mergedAt, "the target's cluster merged into the shooter's");
+            target.GetComponent<Rigidbody>().linearVelocity = Vector3.zero;
+            Tick(2);
+            uint at = mergedAt - 10;
+            RewindFor(shooter, at, target, unrelated, out var then, out var thenCluster, out bool otherMoved, out int posed);
+            double error = Distance(then, truth[at]);
+            TestContext.WriteLine($"merged at tick {mergedAt}, {truth[mergedAt].X:0} m out; rewound to tick {at}: target {error * 1000:0.000} mm from where it was then ({truth[at].X:0} m out), {posed} posed");
+            Assert.AreSame(shooterCluster, thenCluster, "posed in the shooter's cluster, where it is now");
+            Assert.That(error, Is.LessThan(2e-3), "at its frame-local place at that tick, recorded in its old cluster");
+            Assert.IsFalse(otherMoved, "nothing in the other cluster is touched");
+        }
+
+        // ------------------------------------------------------------------------------------ worker interest in a frame of clusters
+
+        private static readonly System.Reflection.MethodInfo WorkerToAbsolute = typeof(NebulaWorker).GetMethod("ToAbsolute",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null,
+            new[] { typeof(NetworkIdentity), typeof(double).MakeByRefType(), typeof(double).MakeByRefType(), typeof(double).MakeByRefType(), typeof(ulong).MakeByRefType() }, null);
+
+        /// <summary>The worker's interest record of <paramref name="e"/> (frame-local, in double) and its far-tier position (absolute in its scope).</summary>
+        private void InterestOf(NetworkIdentity e, out Double3 record, out Double3 far)
+        {
+            Double3 r = default, f = default;
+            W1.Act(() =>
+            {
+                var args = new object[] { e, 0.0, 0.0, 0.0, 0UL };
+                WorkerToAbsolute.Invoke(W1.Instance, args);
+                r = new Double3((double)args[1], (double)args[2], (double)args[3]);
+                var entry = NebulaWorker.FarEntryOf(e);
+                f = new Double3(entry.X, entry.Y, entry.Z);
+            });
+            record = r;
+            far = f;
+        }
+
+        [Test]
+        public void WorkerInterestIsRightInBothClustersAndAcrossAnOriginShift()
+        {
+            var town = AddGroundChunk(8290, new Vector3(0f, 204_800f, 0f));
+            var away = AddGroundChunk(8291, new Vector3(100_000f, 204_800f, -20_000f));
+            var a = CrateOnGround(town, 3f, 4f);
+            var b = CrateOnGround(away, -5f, 2f);
+            Tick(2 * PhysicsFrames.ClusterPassTicks);
+            Assert.AreNotSame(Frame.ClusterOf(a), Frame.ClusterOf(b), "two clusters");
+            // The planet stands unturned at the scope's origin: a frame-local point's absolute place is the planet's plus it, in double.
+            var planetAbsolute = ContainerRegistry.ToAbsolutePrecise(_planet.transform.position, _planet.InstanceId);
+            double worstRecord = 0.0, worstFar = 0.0;
+            void Check(string when)
+            {
+                foreach (var e in new[] { a, b })
+                {
+                    var truth = e.FramePosition; // composed in double from the chunk's exact place and the crate's in it
+                    InterestOf(e, out var record, out var far);
+                    double er = Distance(record, truth), ef = Distance(far, planetAbsolute + truth);
+                    worstRecord = Math.Max(worstRecord, er);
+                    worstFar = Math.Max(worstFar, ef);
+                    TestContext.WriteLine($"{when}, {e.name} in cluster {Frame.IndexOfCluster(Frame.ClusterOf(e))}: record {er * 1000:0.000} mm off, far tier {ef * 1000:0.000} mm off");
+                    Assert.That(er, Is.LessThan(1e-3), $"{when}: the worker's interest record is the frame-local place");
+                    Assert.That(ef, Is.LessThan(2e-2), $"{when}: the far tier's position is the absolute place (good to the float step of the scope's space at 100 km)");
+                }
+            }
+            Check("settled");
+            var bCluster = Frame.ClusterOf(b);
+            W1.Act(() => PhysicsFrames.ShiftOrigin(bCluster, bCluster.Origin + new Double3(4096.0, 0.0, -3072.0)));
+            Check("after the far cluster's origin shifted 5 km");
+            var aCluster = Frame.ClusterOf(a);
+            W1.Act(() => PhysicsFrames.ShiftOrigin(aCluster, aCluster.Origin + new Double3(-2048.0, 1024.0, 0.0)));
+            Check("after the near cluster's origin shifted too");
         }
 
         // ------------------------------------------------------------------------------------ 6: a carrier changes cluster
