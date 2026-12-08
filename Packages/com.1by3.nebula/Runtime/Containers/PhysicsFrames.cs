@@ -1169,7 +1169,7 @@ namespace Nebula
             if (owner == null) return null;
             if (owner.Frame != null) return owner.Frame;
             var frame = new PhysicsFrame { Owner = owner };
-            frame.Scene = TakeScene(out bool ownsScene);
+            frame.Cluster.Scene = TakeScene(out bool ownsScene);
             frame.OwnsScene = ownsScene;
             // The pivot is the frame's top level and the root hangs under it at the identity: on a client the pivot
             // carries the render pose about a render origin (D25) without the root ever being reparented.
@@ -1179,7 +1179,7 @@ namespace Nebula
             var root = new GameObject("Frame: " + owner.ContainerId);
             root.transform.SetParent(pivot.transform, false);
             frame.Pivot = pivot.transform;
-            frame.Root = root.transform;
+            frame.Cluster.Root = root.transform;
             owner.Frame = frame;
             BuildContent(frame);
             frame.ResetMotion();
@@ -1252,7 +1252,7 @@ namespace Nebula
             frame.CloneStates.Clear();
             frame.MovingClones.Clear();
             if (frame.OwnsScene) ReturnScene(frame.Cluster.Scene);
-            frame.Scene = default;
+            frame.Cluster.Scene = default;
             ContainerRegistry.FrameChanged();
         }
 
