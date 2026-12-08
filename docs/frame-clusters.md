@@ -818,8 +818,8 @@ in empty space is never re-posed and keeps one cluster.
 **D21 Members are the root containers a worker holds in the scope, grouped by the grid rule at the scope's reach.**
 A root container is one with no fixed parent that does not move and stands in the scope's own space (a chunk of the
 scope's grid, a placed room; not a chunk hosted in a planet's frame), in a scope whose `ScopeFrame` is not
-following or public (a pinned instance frame too, since phase 2: D28). Its box counts the carriers standing in it whole (a planet in its chunk), so what their frames
-hold (a door on the planet's surface) is in its cluster's claim. `ScopeClusters.Pass` (every
+following or public (a pinned instance frame too, since phase 2: D28). Its box is its own: the carriers standing in it
+(a planet in its chunk) are not counted (D30 replaced "counted whole", which was never applied). `ScopeClusters.Pass` (every
 `PhysicsFrames.ClusterPassTicks`, after the frames' pass) groups them by the cells of the reach their absolute boxes
 meet (D3, up to `MaxMemberCells`), merging early and splitting late as D4. A pass whose roots did not change (a digest
 of their ids) costs a digest. Entities are not members: they stand in a member and go where it goes (but see D24).
@@ -1047,6 +1047,52 @@ moves the pivot to the identity and back: each pivot move dirties every collider
 fixed step). That is the remaining part of a client's per-frame cost in a large turning frame, and it is the pose of
 the frame itself, not a shift: removing it would take a frame whose physics scene is never turned (drawing it with a
 turned camera instead), which is not M6.
+
+## 8j. Carriers in a clustered scope (NEB-518)
+
+**What hung.** A game's star system on one worker: five planet carriers of 390 to 550 km, 10^7 to 10^8 m apart, each
+in its own chunk of one scope. Each chunk was a cluster, and every cluster stands near Unity's origin in the one scene,
+so the planets' 490 km boxes overlapped there. Resolving a container in scope space was not cluster-aware on entry: the
+worker tick put planet A into planet B's frame (`Resolve` found B's box around A's scene position), and `SetContainer`,
+converting correctly across clusters, put A at its true place in B's frame: 10^7 to 10^8 m frame-local. That logged the
+"member of a physics frame ... more than 4096 cells" warnings (it is why carriers went through `CellsOfMember`, and it
+was the hang's first half), and a frame cluster whose members stood 10^8 m apart needed a claim of about (3 x 10^4)^3
+lattice cells, which `FitClaim` searched for (`NearestFree`, then `Free`) without end. Found with a watchdog in
+scenario 90, which aborts the stuck thread and prints its stack and every frame's claims. The scope's own `NearestFree`
+(size to the fourth power) was not the hang there (299 regions tested), but it was unbounded too.
+
+**D30 A carrier takes part in a clustered scope as a box of its cluster, nothing more.**
+
+- *Grouped:* chunks and placed rooms only (D21); a carrier's box is not counted, and nothing is chained through it.
+- *Where a carrier is posed:* about its own chunk's cluster, at its absolute position plus that cluster's offset, as
+  any entity in the chunk. A cluster that needs the carrier (a ship beside the planet in another cluster) does not get
+  a copy: a carried box of another cluster answers for a scope-space point by translating the point into its cluster in
+  double (`ScopeClusters.Into`, in `Find`, `StillAlone` and `AnyMovingBoxMightHold`), so A is never resolved into B.
+- *The door:* nothing from scope-space claims. A carrier's frame is simulated in its own scene, and moving in or out
+  is a conversion in double (`ConvertLocal` with `Across`). Leaving a frame goes into the cluster whose claim holds the
+  absolute point (`ScopeClusters.TryOutOf` in `Resolve`), and `SetContainer` writes the pose about that box's cluster
+  (`ScopeClusters.OutOf`). An entity entering a clustered frame that nothing stands in yet (the first ship into a
+  planet's frame, 200 km out) moves the frame's one empty cluster's origin to its place first
+  (`PhysicsFrames.OriginToArrival`), so the arrival is written about a near origin.
+- *What a thing in open space must be near:* its own chunk's cluster, so the chunks a ship stands in must be leased
+  around it (ahead of a fast one). It is exact to its cluster's float, not to any planet's.
+- *Bounds:* a frame cluster whose claim or need is over `MaxClaimCells` (32^3) holds none and warns once, naming its
+  members; a frame claim over 64 cells is placed beyond every claim, not searched. A scope claim longer than
+  `MaxSearchedClaimSide` (16 reaches, a member that ran 400 km ahead of its chunk in one tick) is placed at the first
+  free place along +x past the claims' edges; a search walks shells' surfaces and stops after `MaxSearchSteps` (20,000)
+  with a warning naming the member. No input makes a pass or a reservation search without end.
+
+**What a game must do.** A point converted out of a frame into scope space is about the carrier's cluster; code that
+reads a scope position by position (`ContainerRegistry.ToAbsolutePrecise`) can be ambiguous for a point far outside
+every claim, so convert with the entity's cluster (`PhysicsFrames.Near(entity)`) instead. Lease chunks ahead of a ship
+fast enough to leave its 3 x 3 x 3 in one tick. Nothing on the wire, in the lease rows or in what is saved changed.
+
+**Measured (scenario 90, the game's five planets).** Alone: 5 clusters, each claim 3 reaches, 0 member warnings, an
+unchanged pass 0.0005 ms (median of 200; no search, no re-pose). A ship 250 m outside Cinder's frame, coasting at 150
+m/s and thrusting at 15 m/s^2, 300 ticks: worst step 0.057 mm, its crate asleep and 0.000 mm from rest, in a cluster of
+its own. Two ships on opposite sides of Tessera at once: 0.060 and 0.239 mm, both crates asleep. Out of Tessera's frame
+and back at 200 m/s: 0.021 mm. Across 1.22 x 10^8 m to Doormat at up to 24,383 km/s (406 km a tick), every fast step
+within 0.59 of a float's grain where it was taken, then 20 km at 3 km/s and into Doormat's frame: worst 0.73 mm.
 
 ## 9. Unity facts (from the spike)
 
