@@ -16,8 +16,11 @@ namespace Nebula
         /// <summary>Passes an empty cluster reserved for a place is kept waiting for something to stand there.</summary>
         internal const int ReservedPasses = 4;
 
-        /// <summary>Whether <paramref name="frame"/>'s clusters take claims on this process: a worker that may give it more than one.</summary>
-        internal static bool ClaimsFor(PhysicsFrame frame) => ClaimsEnabled && CanAddClusters(frame);
+        /// <summary>
+        /// Whether <paramref name="frame"/>'s clusters take claims on this process: a worker that may give it more than
+        /// one. Always, there, for a frame whose clusters share a scene (D20): the claims are all that keeps them apart.
+        /// </summary>
+        internal static bool ClaimsFor(PhysicsFrame frame) => (ClaimsEnabled || frame.SharesScene) && CanAddClusters(frame);
 
         /// <summary>Re-entry guard: a claim being laid out moves members, whose behaviours may place more.</summary>
         private static int _fitting;
@@ -63,6 +66,59 @@ namespace Nebula
             var clusters = frame.Clusters;
             if (clusters.Count == 1 && (clusters[0].Root == null || clusters[0].Root.childCount == 0)) return clusters[0];
             return Reserve(frame, local);
+        }
+
+        /// <summary><see cref="PhysicsFrame.ClaimExit"/>: a slab test against the claim (D20).</summary>
+        internal static float ClaimExit(PhysicsFrame frame, Vector3 origin, Vector3 direction)
+        {
+            double unit = frame.ClaimUnit;
+            if (unit <= 0.0) return float.PositiveInfinity;
+            double length = Math.Sqrt((double)direction.x * direction.x + (double)direction.y * direction.y + (double)direction.z * direction.z);
+            if (length <= 0.0) return 0f;
+            var p = Double3.From(origin);
+            Vector3Int lo, size;
+            var current = CurrentFor(frame);
+            if (current != null && current.HasClaim) { lo = current.ClaimLo; size = current.ClaimSize; }
+            else
+            {
+                var cell = CellOf(p, unit);
+                if (frame.ClaimCells.TryGetValue(cell, out var held)) { lo = held.ClaimLo; size = held.ClaimSize; }
+                else if (frame.ReservedClaims.TryGetValue(cell, out var r)) { lo = r.ClaimLo; size = r.ClaimSize; }
+                else
+                {
+                    FrameCluster best = null;
+                    double bestDistance = double.MaxValue;
+                    var clusters = frame.Clusters;
+                    for (int i = 0; i < clusters.Count; i++)
+                    {
+                        var k = clusters[i];
+                        if (!k.HasClaim) continue;
+                        double d = BoxDistance(p, k.ClaimLo, k.ClaimLo + k.ClaimSize, unit);
+                        if (d < bestDistance) { bestDistance = d; best = k; }
+                    }
+                    if (best == null) return float.PositiveInfinity;
+                    lo = best.ClaimLo;
+                    size = best.ClaimSize;
+                }
+            }
+            double x0 = lo.x * unit, y0 = lo.y * unit, z0 = lo.z * unit;
+            double x1 = (lo.x + size.x) * unit, y1 = (lo.y + size.y) * unit, z1 = (lo.z + size.z) * unit;
+            // Outside the claim (a fast mover before the next pass grows it): the claim widened by half the reach, whose
+            // edge is the nearest any other cluster's cells come.
+            if (p.X < x0 || p.Y < y0 || p.Z < z0 || p.X > x1 || p.Y > y1 || p.Z > z1)
+            {
+                double half = ReachOf(frame) * 0.5;
+                x0 -= half; y0 -= half; z0 -= half;
+                x1 += half; y1 += half; z1 += half;
+                if (p.X < x0 || p.Y < y0 || p.Z < z0 || p.X > x1 || p.Y > y1 || p.Z > z1) return 0f;
+            }
+            double dx = direction.x / length, dy = direction.y / length, dz = direction.z / length;
+            double t = double.MaxValue;
+            if (dx > 0.0) t = Math.Min(t, (x1 - p.X) / dx); else if (dx < 0.0) t = Math.Min(t, (x0 - p.X) / dx);
+            if (dy > 0.0) t = Math.Min(t, (y1 - p.Y) / dy); else if (dy < 0.0) t = Math.Min(t, (y0 - p.Y) / dy);
+            if (dz > 0.0) t = Math.Min(t, (z1 - p.Z) / dz); else if (dz < 0.0) t = Math.Min(t, (z0 - p.Z) / dz);
+            // Rounded down a little, so a float query of this length ends inside the region.
+            return (float)Math.Max(0.0, t - 1e-3);
         }
 
         // ---- light reservations (docs/frame-clusters.md 8e)
@@ -331,26 +387,45 @@ namespace Nebula
             if (_warnedSites.Count >= 64 || now - _lastWalk < WarnWalkInterval) return;
             _lastWalk = now;
             var trace = new System.Diagnostics.StackTrace(2, false);
-            string site = null;
-            var nebula = typeof(PhysicsFrames).Assembly;
+            string site = SiteOf(trace, typeof(PhysicsFrames).Assembly, SiteFrames, nebulaSites);
+            if (site == null) return;
+            if (!_warnedSites.Add(site)) return;
+            NebulaLog.Warn($"{message} (at {site})");
+        }
+
+        /// <summary>How many frames of game code name a call site of <see cref="WarnOnce"/>: one helper called from many places is warned for each.</summary>
+        internal const int SiteFrames = 3;
+
+        /// <summary>
+        /// A call site for a once-per-site warning: the nearest <paramref name="depth"/> frames outside
+        /// <paramref name="library"/>, innermost first; with none (a call Nebula made alone), null unless
+        /// <paramref name="librarySites"/>, and then the nearest frame outside the type that called the library.
+        /// </summary>
+        internal static string SiteOf(System.Diagnostics.StackTrace trace, System.Reflection.Assembly library, int depth, bool librarySites)
+        {
+            System.Text.StringBuilder site = null;
+            int found = 0;
+            for (int i = 0; i < trace.FrameCount && found < depth; i++)
+            {
+                var frame = trace.GetFrame(i);
+                var method = frame.GetMethod();
+                if (method == null || method.DeclaringType == null || method.DeclaringType.Assembly == library) continue;
+                site = site == null ? new System.Text.StringBuilder() : site.Append(" < ");
+                site.Append(method.DeclaringType.FullName).Append('.').Append(method.Name).Append('@').Append(frame.GetILOffset());
+                found++;
+            }
+            if (site != null) return site.ToString();
+            if (!librarySites || trace.FrameCount == 0) return null;
+            var caller = trace.GetFrame(0).GetMethod()?.DeclaringType;
             for (int i = 0; i < trace.FrameCount; i++)
             {
-                var method = trace.GetFrame(i).GetMethod();
-                if (method == null || method.DeclaringType == null || method.DeclaringType.Assembly == nebula) continue;
-                site = $"{method.DeclaringType.FullName}.{method.Name}@{trace.GetFrame(i).GetILOffset()}";
-                break;
+                var frame = trace.GetFrame(i);
+                var method = frame.GetMethod();
+                if (method == null || method.DeclaringType == caller) continue;
+                return $"{method.DeclaringType?.FullName}.{method.Name}@{frame.GetILOffset()}";
             }
-            if (site == null)
-            {
-                if (!nebulaSites) return;
-                if (trace.FrameCount > 0)
-                {
-                    var m = trace.GetFrame(0).GetMethod();
-                    site = m != null ? $"{m.DeclaringType?.FullName}.{m.Name}@{trace.GetFrame(0).GetILOffset()}" : "?";
-                }
-            }
-            if (!_warnedSites.Add(site ?? "?")) return;
-            NebulaLog.Warn($"{message} (at {site})");
+            var first = trace.GetFrame(0).GetMethod();
+            return first != null ? $"{first.DeclaringType?.FullName}.{first.Name}@{trace.GetFrame(0).GetILOffset()}" : "?";
         }
 
         // ---- reservations

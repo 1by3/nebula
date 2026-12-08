@@ -118,7 +118,9 @@ namespace Nebula
         /// (<c>docs/frame-clusters.md</c> D10): true during the worker tick of the change and the tick after it. Unity
         /// raises <c>OnCollisionEnter</c> and <c>OnTriggerEnter</c> again on the first step after a body moves to another
         /// physics scene, for everything it was already touching; a handler that must act once per real entry (a damage
-        /// zone, a pickup) ignores the call while this is true.
+        /// zone, a pickup) ignores the call while this is true. In a frame whose clusters share a scene
+        /// (<see cref="ClusterScenes.Shared"/>) a cluster change is a re-pose within the scene, which raises nothing again
+        /// (D20), so this stays false.
         /// </summary>
         /// <param name="c">The entity, or any component on it or under it.</param>
         public static bool IsReentry(Component c)
@@ -126,7 +128,7 @@ namespace Nebula
             if (c == null) return false;
             var id = c as NetworkIdentity;
             if (id == null) id = c.GetComponentInParent<NetworkIdentity>();
-            if (id == null || !id.HasChangedCluster) return false;
+            if (id == null || !id.HasChangedCluster || !id.ChangedClusterScene) return false;
             uint since = NetworkTime.Tick - id.ChangedClusterAtTick;
             return since <= 1;
         }
@@ -378,12 +380,24 @@ namespace Nebula
 
         private static bool OnlyMember(FrameCluster c, Transform member) => c.Root != null && c.Root.childCount == 1 && member != null && member.parent == c.Root;
 
-        /// <summary>A new cluster of <paramref name="frame"/>, in a scene of its own, its origin about <paramref name="near"/>.</summary>
+        /// <summary>
+        /// A new cluster of <paramref name="frame"/>, its origin about <paramref name="near"/>: in a scene of its own, or in
+        /// the frame's one scene when its clusters share it (D20), where it takes no scene and steps with the first.
+        /// </summary>
         private static FrameCluster NewCluster(PhysicsFrame frame, Double3 near)
         {
             var c = new FrameCluster(frame);
-            c.Scene = TakeScene(out bool owns);
-            c.OwnsScene = owns;
+            if (frame.SharesScene)
+            {
+                c.Scene = frame.Clusters[0].Scene;
+                c.OwnsScene = false;
+                WarnSweepAndPrune(frame);
+            }
+            else
+            {
+                c.Scene = TakeScene(out bool owns);
+                c.OwnsScene = owns;
+            }
             var root = new GameObject($"Frame: {(frame.Owner != null ? frame.Owner.ContainerId : "-")} [{frame.Clusters.Count}]");
             if (c.Scene.IsValid()) SceneManager.MoveGameObjectToScene(root, c.Scene);
             c.Root = root.transform;
@@ -397,6 +411,27 @@ namespace Nebula
             frame._primary = null; // counted again on the next ask
             frame.CellOwnersDirty = true;
             return c;
+        }
+
+        private static bool _warnedSweepAndPrune;
+
+        /// <summary>
+        /// In the Editor: a frame's clusters share a scene while the project's broadphase is Sweep and Prune, under which
+        /// the first step after a cluster change re-sorts everything the moved colliders crossed (D20): hundreds of
+        /// milliseconds for a few thousand colliders moved kilometres. Warned once.
+        /// </summary>
+        [System.Diagnostics.Conditional("UNITY_EDITOR")]
+        private static void WarnSweepAndPrune(PhysicsFrame frame)
+        {
+#if UNITY_EDITOR
+            if (_warnedSweepAndPrune) return;
+            _warnedSweepAndPrune = true;
+            var assets = UnityEditor.AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/DynamicsManager.asset");
+            if (assets == null || assets.Length == 0 || assets[0] == null) return;
+            var type = new UnityEditor.SerializedObject(assets[0]).FindProperty("m_BroadphaseType");
+            if (type == null || type.intValue != 0) return;
+            NebulaLog.Warn($"{frame}'s clusters share one physics scene, and the project's broadphase is Sweep and Prune: the first physics step after a cluster changes (a merge, a split, a re-claim) costs time for every collider the moved ones passed, hundreds of milliseconds for thousands of colliders moved kilometres. Set Project Settings > Physics > Broadphase Type to Automatic Box Pruning (docs/frame-clusters.md D20).");
+#endif
         }
 
         /// <summary>Give back a cluster that holds nothing (never the frame's first, which carries its pivot).</summary>
@@ -496,8 +531,12 @@ namespace Nebula
                 bool anchored = from.Anchors.TryGetValue(member, out var anchor) && anchor.Written.Equals(local);
                 var at = anchored ? anchor.FrameLocal : from.MemberOrigin + local;
                 from.Anchors.Remove(member);
-                member.SetParent(null, false);
-                if (scene.IsValid() && member.gameObject.scene != scene) SceneManager.MoveGameObjectToScene(member.gameObject, scene);
+                // Into another scene only when the clusters have their own (D20): in a shared scene a re-parent and re-pose.
+                if (scene.IsValid() && member.gameObject.scene != scene)
+                {
+                    member.SetParent(null, false);
+                    SceneManager.MoveGameObjectToScene(member.gameObject, scene);
+                }
                 member.SetParent(to.Root, false);
                 var written = to.ToMember(at);
                 member.SetLocalPositionAndRotation(written, rotation);

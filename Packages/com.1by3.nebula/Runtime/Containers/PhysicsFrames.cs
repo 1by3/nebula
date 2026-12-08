@@ -73,6 +73,28 @@ namespace Nebula
     }
 
     /// <summary>
+    /// Where a physics frame's clusters simulate (<see cref="PhysicsFrame.ClusterScenes"/>, <c>docs/frame-clusters.md</c>
+    /// D20). A frame with one cluster is the same in both.
+    /// </summary>
+    public enum ClusterScenes
+    {
+        /// <summary>
+        /// Each cluster in a physics scene of its own: a cluster is isolated from the others by its scene. A worker
+        /// steps one scene per cluster, and a member that changes cluster moves scene, which its behaviours hear in
+        /// <see cref="NetworkBehaviour.OnPhysicsSceneChanged"/>.
+        /// </summary>
+        Separate,
+        /// <summary>
+        /// Every cluster in the frame's one physics scene, each in its own claim of simulation space: a cluster is
+        /// isolated from the others by distance alone (at least <see cref="PhysicsFrame.ClusterReach"/> between any two
+        /// clusters' cells). A worker steps one scene per frame; a member that changes cluster is re-parented and re-posed
+        /// in place, and <see cref="NetworkBehaviour.OnPhysicsSceneChanged"/> never fires. Bound every query, or clamp
+        /// it with <see cref="PhysicsFrame.ClaimExit"/>.
+        /// </summary>
+        Shared,
+    }
+
+    /// <summary>
     /// A group of things in a physics frame that are near each other, simulated in one Unity scene about one floating
     /// origin (<c>docs/frame-clusters.md</c>). A worker keeps one cluster for each group of members that are within
     /// <see cref="PhysicsFrame.ClusterReach"/> of each other (<see cref="PhysicsFrames.ClusterPass"/>), so far-apart
@@ -215,6 +237,9 @@ namespace Nebula
 
         /// <summary>The cluster's scene is its own (made or taken from the pool) and goes back to the pool when it is released.</summary>
         internal bool OwnsScene;
+
+        /// <summary>The worker steps the scene the cluster simulates in: its own, or the frame's first cluster's when they share it (D20).</summary>
+        internal bool SceneSteps => OwnsScene || (Frame.SharesScene && Frame.OwnsScene);
 
         /// <summary>The cells (cubes of <see cref="PhysicsFrame.ClusterReach"/>) the cluster's members were in at the last pass, and those added since.</summary>
         internal readonly HashSet<Vector3Int> Cells = new HashSet<Vector3Int>();
@@ -394,6 +419,33 @@ namespace Nebula
         /// </summary>
         public float ClusterReach { get; set; } = 2048f;
 
+        private ClusterScenes _clusterScenes = PhysicsFrames.DefaultClusterScenes;
+
+        /// <summary>
+        /// Whether this frame's clusters each simulate in a physics scene of their own (<see cref="Nebula.ClusterScenes.Separate"/>)
+        /// or all share the frame's one scene, each in its own claim (<see cref="Nebula.ClusterScenes.Shared"/>,
+        /// <c>docs/frame-clusters.md</c> D20). Starts at <see cref="PhysicsFrames.DefaultClusterScenes"/>. Set it before the
+        /// frame has a second cluster, for example in <see cref="PhysicsFrames.Created"/>: once it has, a change is ignored
+        /// with a warning. A frame with one cluster is the same in both modes.
+        /// </summary>
+        public ClusterScenes ClusterScenes
+        {
+            get => _clusterScenes;
+            set
+            {
+                if (value == _clusterScenes) return;
+                if (_clusters.Count > 1)
+                {
+                    NebulaLog.Warn($"{this} has {_clusters.Count} clusters: its ClusterScenes stays {_clusterScenes} (set it before the frame has a second cluster, docs/frame-clusters.md D20).");
+                    return;
+                }
+                _clusterScenes = value;
+            }
+        }
+
+        /// <summary>The frame's clusters share its one physics scene (D20).</summary>
+        internal bool SharesScene => _clusterScenes == ClusterScenes.Shared;
+
         /// <summary>
         /// Raised on a worker after members of this frame moved from one cluster to another (a merge, a split, or a member
         /// placed far away), with the cluster they left and the one they joined. Whatever moved changed physics scene and
@@ -480,10 +532,16 @@ namespace Nebula
         /// <see cref="Attach(Transform, Double3)"/> and read where they are with <see cref="LocalOf(Transform)"/>.
         /// </summary>
         public Transform Root { get => Answering.Root; internal set => Cluster.Root = value; }
-        /// <summary>The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a test scene factory.</summary>
-        public Scene Scene { get => Answering.Scene; internal set => Cluster.Scene = value; }
-        /// <summary>The frame's physics scene: where queries about anything inside the frame belong.</summary>
-        public PhysicsScene PhysicsScene => Answering.PhysicsScene;
+        /// <summary>
+        /// The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a
+        /// test scene factory. In a frame whose clusters share a scene (<see cref="ClusterScenes"/>), that one scene.
+        /// </summary>
+        public Scene Scene { get => SharesScene ? _clusters[0].Scene : Answering.Scene; internal set => Cluster.Scene = value; }
+        /// <summary>
+        /// The frame's physics scene: where queries about anything inside the frame belong. In a frame whose clusters share
+        /// a scene (<see cref="ClusterScenes"/>), that one scene, whatever cluster the caller works in.
+        /// </summary>
+        public PhysicsScene PhysicsScene => SharesScene ? _clusters[0].PhysicsScene : Answering.PhysicsScene;
         /// <summary>The frame's motion this tick (D14).</summary>
         public PhysicsFrameState State => _state;
         /// <summary>The frame's pose is driven by an entity (its carrier), so only that entity's authority knows it exactly (D15).</summary>
@@ -584,10 +642,57 @@ namespace Nebula
 
         /// <summary>
         /// The physics scene that simulates <paramref name="position"/> (<see cref="ClusterAtSimulation"/>): where a ray
-        /// cast or overlap test from that position belongs.
+        /// cast or overlap test from that position belongs. In a frame whose clusters share a scene
+        /// (<see cref="ClusterScenes"/>), that one scene for any position.
         /// </summary>
         /// <param name="position">A position in simulation space, such as a <c>transform.position</c> of something in the frame.</param>
-        public PhysicsScene PhysicsSceneAt(Vector3 position) => ClusterForSimulation(position, true, true).PhysicsScene;
+        public PhysicsScene PhysicsSceneAt(Vector3 position) => SharesScene ? _clusters[0].PhysicsScene : ClusterForSimulation(position, true, true).PhysicsScene;
+
+        /// <summary>
+        /// How far, in metres, a query from <paramref name="origin"/> along <paramref name="direction"/> may reach and stay
+        /// in the region of simulation space its cluster claims (<c>docs/frame-clusters.md</c> D12, D20): pass the smaller
+        /// of this and the query's own length as its maximum distance, and it can never touch another cluster's colliders,
+        /// even in a frame whose clusters share one scene (<see cref="ClusterScenes"/>). The cluster is the current one
+        /// inside a callback for an entity, else the one whose claim holds <paramref name="origin"/>, else the nearest. From a
+        /// point a little outside its claim (a fast mover before the next pass grows it), the region is the claim widened by
+        /// half of <see cref="ClusterReach"/>, which still meets no other cluster's cells. A frame with one cluster has no
+        /// claims: <see cref="float.PositiveInfinity"/>. Allocates nothing.
+        /// </summary>
+        /// <param name="origin">Where the query starts, in simulation space (a <c>transform.position</c> of something in the frame).</param>
+        /// <param name="direction">Its direction, any length but zero.</param>
+        /// <returns>The distance to the edge of the region, or 0 from a point far outside every claim.</returns>
+        public float ClaimExit(Vector3 origin, Vector3 direction) => PhysicsFrames.ClaimExit(this, origin, direction);
+
+        /// <summary>
+        /// A ray cast in <see cref="PhysicsSceneAt"/> of <paramref name="origin"/>, bounded by <paramref name="maxDistance"/>
+        /// and by <see cref="ClaimExit"/>: it sees only the cluster it starts in.
+        /// </summary>
+        /// <param name="origin">Where the ray starts, in simulation space.</param>
+        /// <param name="direction">Its direction.</param>
+        /// <param name="hit">The first hit, if any.</param>
+        /// <param name="maxDistance">The ray's own length.</param>
+        /// <param name="layerMask">The layers it hits.</param>
+        /// <param name="triggers">Whether it hits triggers.</param>
+        /// <returns>Whether it hit something.</returns>
+        public bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance, int layerMask = Physics.DefaultRaycastLayers,
+            QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal) =>
+            PhysicsSceneAt(origin).Raycast(origin, direction, out hit, Mathf.Min(maxDistance, ClaimExit(origin, direction)), layerMask, triggers);
+
+        /// <summary>
+        /// A sphere cast in <see cref="PhysicsSceneAt"/> of <paramref name="origin"/>, bounded by
+        /// <paramref name="maxDistance"/> and by <see cref="ClaimExit"/> less the radius: it sees only the cluster it starts in.
+        /// </summary>
+        /// <param name="origin">The centre of the sphere at the start, in simulation space.</param>
+        /// <param name="radius">The sphere's radius.</param>
+        /// <param name="direction">Its direction.</param>
+        /// <param name="hit">The first hit, if any.</param>
+        /// <param name="maxDistance">The cast's own length.</param>
+        /// <param name="layerMask">The layers it hits.</param>
+        /// <param name="triggers">Whether it hits triggers.</param>
+        /// <returns>Whether it hit something.</returns>
+        public bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hit, float maxDistance, int layerMask = Physics.DefaultRaycastLayers,
+            QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal) =>
+            PhysicsSceneAt(origin).SphereCast(origin, radius, direction, out hit, Mathf.Max(0f, Mathf.Min(maxDistance, ClaimExit(origin, direction) - radius)), layerMask, triggers);
 
         /// <summary>The cluster a simulation-space position converts through: the current one, else the one whose claim holds it.</summary>
         /// <param name="position">A simulation-space position of this frame.</param>
@@ -1160,6 +1265,13 @@ namespace Nebula
         /// <summary>How many emptied frame scenes are kept for reuse, so a carrier spawning and despawning does not create and unload a scene each time (D13).</summary>
         public static int PoolSize = 32;
 
+        /// <summary>
+        /// The <see cref="PhysicsFrame.ClusterScenes"/> a frame starts with (<c>docs/frame-clusters.md</c> D20):
+        /// <see cref="ClusterScenes.Separate"/> unless changed. Set it before frames are created; a frame created earlier
+        /// keeps what it had.
+        /// </summary>
+        public static ClusterScenes DefaultClusterScenes = ClusterScenes.Separate;
+
         /// <summary>Every frame this process holds.</summary>
         public static IReadOnlyList<PhysicsFrame> All => Frames;
 
@@ -1526,7 +1638,7 @@ namespace Nebula
                         var member = PhysicsFrame.ToMember(cluster, position);
                         if (t.localPosition != member || t.localRotation != rotation)
                         {
-                            if (steps && cluster.OwnsScene) MoveKinematic(frame, pair.Value, position, rotation);
+                            if (steps && cluster.SceneSteps) MoveKinematic(frame, pair.Value, position, rotation);
                             else
                             {
                                 t.localPosition = member;

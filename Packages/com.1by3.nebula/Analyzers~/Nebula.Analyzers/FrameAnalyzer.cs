@@ -22,7 +22,7 @@ namespace Nebula.Analyzers
             new DiagnosticDescriptor(id, title, message, Category, severity, enabled, helpLinkUri: HelpLink);
 
         public static readonly DiagnosticDescriptor StoredPhysicsScene = Make("NEB0001", "Stored PhysicsScene",
-            "A stored PhysicsScene goes stale when Nebula moves the object to another cluster. Read NetworkIdentity.PhysicsScene or PhysicsFrame.PhysicsSceneAt(position) when you need it, or refresh this in OnPhysicsSceneChanged.",
+            "A stored PhysicsScene goes stale when Nebula moves the object to another cluster of a frame whose clusters have scenes of their own. Read NetworkIdentity.PhysicsScene or PhysicsFrame.PhysicsSceneAt(position) when you need it, or refresh this in OnPhysicsSceneChanged. A frame whose clusters share one scene (ClusterScenes.Shared) never changes it.",
             DiagnosticSeverity.Warning, true);
 
         public static readonly DiagnosticDescriptor ParentedUnderFrameRoot = Make("NEB0002", "Content parented under a frame root",
@@ -41,8 +41,12 @@ namespace Nebula.Analyzers
             "Positions of two objects compare correctly only within one cluster. For a direction or an exact distance to something that may be far, use PhysicsFrames.Offset or PhysicsFrames.Distance.",
             DiagnosticSeverity.Info, false);
 
+        public static readonly DiagnosticDescriptor UnboundedCast = Make("NEB0006", "Unbounded physics cast",
+            "This cast has no maximum distance, so in a frame whose clusters share one physics scene it can reach another cluster's colliders. Bound it by the query's own length, or clamp it with PhysicsFrame.ClaimExit(origin, direction).",
+            DiagnosticSeverity.Warning, true);
+
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-            ImmutableArray.Create(StoredPhysicsScene, ParentedUnderFrameRoot, FrameOriginArithmetic, FrameMemberOutsideCallback, PositionsOfTwoObjects);
+            ImmutableArray.Create(StoredPhysicsScene, ParentedUnderFrameRoot, FrameOriginArithmetic, FrameMemberOutsideCallback, PositionsOfTwoObjects, UnboundedCast);
 
         public override void Initialize(AnalysisContext context)
         {
@@ -53,7 +57,7 @@ namespace Nebula.Analyzers
 
         private sealed class Known
         {
-            public INamedTypeSymbol PhysicsFrame, PhysicsFrames, NetworkBehaviour, PhysicsScene, Transform, Rigidbody, UnityObject, Vector3;
+            public INamedTypeSymbol PhysicsFrame, PhysicsFrames, NetworkBehaviour, PhysicsScene, Physics, Transform, Rigidbody, UnityObject, Vector3;
             public INamedTypeSymbol List, Dictionary;
             public IPropertySymbol FrameRoot, FrameOrigin, TransformParent, TransformPosition, RigidbodyPosition;
             public ImmutableHashSet<IPropertySymbol> FrameMembers;
@@ -71,6 +75,7 @@ namespace Nebula.Analyzers
                 PhysicsFrames = compilation.GetTypeByMetadataName("Nebula.PhysicsFrames"),
                 NetworkBehaviour = compilation.GetTypeByMetadataName("Nebula.NetworkBehaviour"),
                 PhysicsScene = compilation.GetTypeByMetadataName("UnityEngine.PhysicsScene"),
+                Physics = compilation.GetTypeByMetadataName("UnityEngine.Physics"),
                 Transform = compilation.GetTypeByMetadataName("UnityEngine.Transform"),
                 Rigidbody = compilation.GetTypeByMetadataName("UnityEngine.Rigidbody"),
                 UnityObject = compilation.GetTypeByMetadataName("UnityEngine.Object"),
@@ -185,6 +190,11 @@ namespace Nebula.Analyzers
         private static void CheckInvocation(OperationAnalysisContext c, Known k)
         {
             var inv = (IInvocationOperation)c.Operation;
+            if (IsCast(inv, k))
+            {
+                CheckCast(c, inv);
+                return;
+            }
             if (IsParentTarget(inv, k) || IsInstantiate(inv, k))
             {
                 bool first = true;
@@ -259,6 +269,46 @@ namespace Nebula.Analyzers
             if (ra == null && rb == null) return false; // both are this object's own position
             if (ra == null || rb == null) return true;
             return !SyntaxFactory.AreEquivalent(ra, rb);
+        }
+
+        // ---- NEB0006 ----
+
+        /// <summary>PhysicsScene.Raycast, SphereCast, CapsuleCast or BoxCast, or Physics.* of those (their All and NonAlloc forms too).</summary>
+        private static bool IsCast(IInvocationOperation inv, Known k)
+        {
+            var type = inv.TargetMethod.ContainingType;
+            if (type == null) return false;
+            bool scene = k.PhysicsScene != null && SymbolEqualityComparer.Default.Equals(type, k.PhysicsScene);
+            bool physics = k.Physics != null && SymbolEqualityComparer.Default.Equals(type, k.Physics);
+            if (!scene && !physics) return false;
+            var name = inv.TargetMethod.Name;
+            return name.StartsWith("Raycast", System.StringComparison.Ordinal) || name.StartsWith("SphereCast", System.StringComparison.Ordinal)
+                   || name.StartsWith("CapsuleCast", System.StringComparison.Ordinal) || name.StartsWith("BoxCast", System.StringComparison.Ordinal);
+        }
+
+        private static void CheckCast(OperationAnalysisContext c, IInvocationOperation inv)
+        {
+            IArgumentOperation distance = null;
+            foreach (var a in inv.Arguments)
+                if (a.Parameter != null && a.Parameter.Name == "maxDistance") distance = a;
+            bool unbounded = distance == null || distance.ArgumentKind == ArgumentKind.DefaultValue || Infinite(distance.Value);
+            if (!unbounded) return;
+            var location = distance != null && distance.ArgumentKind != ArgumentKind.DefaultValue ? distance.Syntax.GetLocation() : inv.Syntax.GetLocation();
+            c.ReportDiagnostic(Diagnostic.Create(UnboundedCast, location));
+        }
+
+        /// <summary>A constant infinity or float.MaxValue (Mathf.Infinity, float.PositiveInfinity, float.MaxValue).</summary>
+        private static bool Infinite(IOperation value)
+        {
+            var constant = value.ConstantValue;
+            if (!constant.HasValue) constant = Strip(value).ConstantValue;
+            if (!constant.HasValue) return false;
+            switch (constant.Value)
+            {
+                case float f: return float.IsPositiveInfinity(f) || f >= float.MaxValue;
+                case double d: return double.IsPositiveInfinity(d) || d >= float.MaxValue;
+                default: return false;
+            }
         }
 
         // ---- NEB0004 ----

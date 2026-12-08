@@ -160,7 +160,7 @@ namespace Nebula
             bool hasArea = area.HasValue;
             var box = area ?? default;
             // A frame simulated in several clusters: only the cluster the query is made in (the current one) is rewound;
-            // the others are other physics scenes (docs/frame-clusters.md §5).
+            // the others are other physics scenes, or other claims of a shared one, beyond reach (docs/frame-clusters.md §5, D20).
             var cluster = space != null && space.Frame != null && space.Frame.Clusters.Count > 1 ? space.Frame.Cluster : null;
             foreach (var e in _worker.EntityValues)
             {

@@ -1339,6 +1339,9 @@ namespace Nebula
         /// <summary>Whether this entity has ever changed cluster on this process (<see cref="ChangedClusterAtTick"/>).</summary>
         public bool HasChangedCluster { get; private set; }
 
+        /// <summary>The last cluster change moved the entity to another physics scene (not one within a shared scene, D20).</summary>
+        internal bool ChangedClusterScene { get; private set; }
+
         /// <summary>
         /// Worker: the entity was moved from cluster <paramref name="from"/> to cluster <paramref name="to"/> of its frame,
         /// which moved it <paramref name="delta"/> in simulation space without moving it in the frame: its cached
@@ -1352,6 +1355,7 @@ namespace Nebula
             _history?.ChangeCluster(delta, space, from, to);
             Interpolator?.Shift(delta);
             bool sceneChanged = from.Scene != to.Scene;
+            ChangedClusterScene = sceneChanged;
             using (PhysicsFrames.Enter(to))
                 for (int i = 0; i < Behaviours.Length; i++)
                 {
