@@ -214,7 +214,7 @@ public virtual void OnContainerChanged(Container previous, Container current);
 public virtual void OnOriginShifted(Vector3 delta);
 ```
 
-Partitioned worlds: the floating origin moved by `delta`. The transform was moved with its container; add the delta to any frame position this behaviour caches itself (a target, a path, a history buffer). Not called in single-scene games.
+Partitioned worlds: the floating origin moved by `delta`. The transform was moved with its container; add the delta to any frame position this behaviour caches itself (a target, a path, a history buffer). Called on a worker only: a client moving a frame's origin as its render anchor travels raises [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) instead (`docs/frame-clusters.md` D29). Not called in single-scene games.
 
 ### OnPhysicsSceneChanged [#onphysicsscenechanged]
 

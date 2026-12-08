@@ -61,26 +61,29 @@ The grid a moved origin snaps to, in metres, so two workers that shift for the s
 ### RenderOriginThreshold [#renderoriginthreshold]
 
 ```csharp
+[Obsolete("A client's frame is drawn about its origin, which follows the render anchor by OriginShiftThreshold (docs/frame-clusters.md D29). This does nothing.")]
 public static float RenderOriginThreshold = 256f;
 ```
 
-How far (metres) the render anchor may be from a frame's own origin, and later from its render origin, before the frame is drawn about a render origin near the anchor (D25). Small, so that what the frame's turn multiplies stays a few hundred metres long: a float rotation turns 2 km with a few tenths of a millimetre of rounding. A ship's frame, with the anchor aboard, never needs one. `float.PositiveInfinity` turns render origins off.
+No longer used (NEB-509): a client's frame is drawn about its origin, which follows the render anchor by the worker's rule ([`OriginShiftThreshold`](#originshiftthreshold), `docs/frame-clusters.md` D29). Setting it does nothing.
 
 ### RenderOriginStep [#renderoriginstep]
 
 ```csharp
+[Obsolete("A client's frame is drawn about its origin, which snaps to OriginShiftStep (docs/frame-clusters.md D29). This does nothing.")]
 public static float RenderOriginStep = 128f;
 ```
 
-The grid a render origin snaps to (metres), so it moves only as the anchor travels.
+No longer used (NEB-509): see [`OriginShiftStep`](#originshiftstep). Setting it does nothing.
 
 ### ShiftChildrenWhileDrawing [#shiftchildrenwhiledrawing]
 
 ```csharp
+[Obsolete("A client's frame members carry the frame's origin, so nothing under a frame moves while cameras draw (docs/frame-clusters.md D29). This does nothing.")]
 public static bool ShiftChildrenWhileDrawing = true;
 ```
 
-While cameras draw, a frame drawn about a render origin has its -O moved from its root down to the root's direct children (D25): the root at zero under the pivot, each child at its own offset less O. Unity composes a pose from the leaf up, so with -O on the root, a body moving in a chunk 200 km out added its offset to the chunk's in float before -O was met, and rounded by a centimetre, differently every frame. With the children shifted, every sum stays a few hundred metres long. Everything is put back exactly when drawing ends, so no game code, and nothing Nebula reads (interpolation, prediction, the wire), sees the shifted poses. On by default; turn it off if your game draws outside Unity's camera callbacks.
+No longer used (NEB-509): a client's frame members carry the frame's origin, as a worker's do, so nothing is moved under a frame while cameras draw (`docs/frame-clusters.md` D29). Setting it does nothing.
 
 ### HoldThroughFixedSteps [#holdthroughfixedsteps]
 
@@ -146,7 +149,7 @@ This process renders frames: a client, whose frame roots are posed at each frame
 public static Transform RenderAnchor { get; set; }
 ```
 
-What frames are drawn about on a client (D25): a frame whose content is drawn far from its own origin is posed about a point near this transform, so what is near it is composed without rounding through the frame's turn times a far offset. Set it to the camera when the camera can be far from the content anchor; null (the default) uses the client's content anchor (`NebulaClient.ActiveContentAnchor`: the local pawn, or whatever `NebulaClient.SetContentAnchor` was given).
+What a client keeps each frame's origin near (`docs/frame-clusters.md` D29): once this transform is more than [`OriginShiftThreshold`](#originshiftthreshold) from a frame's origin, and inside the frame's container, the origin moves to it, snapped to [`OriginShiftStep`](#originshiftstep), and the frame's members are posed again about it, so what is near it is drawn and predicted without rounding through a far offset. Set it to the camera when the camera can be far from the content anchor; null (the default) uses the client's content anchor (`NebulaClient.ActiveContentAnchor`: the local pawn, or whatever `NebulaClient.SetContentAnchor` was given).
 
 ### Current [#current]
 
@@ -216,7 +219,7 @@ public static void ShiftOrigin(PhysicsFrame frame, Vector3 origin);
 public static void ShiftOrigin(PhysicsFrame frame, Double3 origin);
 ```
 
-Move `frame`'s floating origin to the frame-local point `origin` (D19): everything in the frame moves in simulation space so that point sits at Unity's origin. The frame's root stays at the identity; each of its direct children is posed again about the new origin (`docs/frame-clusters.md` D1), from its exact frame-local point when it was placed with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach). Frame-local coordinates do not change, so nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved with it, and [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) reports the delta for anything else. Worker only: a client renders every frame at its world pose.
+Move `frame`'s floating origin to the frame-local point `origin` (D19): everything in the frame moves in simulation space so that point sits at Unity's origin. The frame's root stays at the identity; each of its direct children is posed again about the new origin (`docs/frame-clusters.md` D1), from its exact frame-local point when it was placed with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach). Frame-local coordinates do not change, so nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved with it, and [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) reports the delta for anything else. A client moves its own origin as its render anchor travels (`docs/frame-clusters.md` D29); one moved here on a client is drawn about the new origin, and moved again by the client's rule once the anchor is beyond [`OriginShiftThreshold`](#originshiftthreshold) from it.
 
 ### CommonSpace [#commonspace]
 
@@ -289,7 +292,7 @@ Whether `space`'s frame root is at its simulation pose right now (the identity l
 public static void PoseForRender();
 ```
 
-Client: put every frame root at its frame's world pose, outermost frames first, so the camera sees one world. Called by [`NebulaClient`](/docs/reference/client/nebula-client) every rendered frame after remote entities were interpolated, and after every origin shift of the scope (`RuntimeGrid.ShiftOrigin`, `RuntimeGrid.ShiftOriginTo`), so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation pose. A frame drawn far from its own origin is posed about a render origin (D25).
+Client: put every frame at its world pose, outermost frames first, so the camera sees one world. Called by [`NebulaClient`](/docs/reference/client/nebula-client) every rendered frame after remote entities were interpolated, and after every origin shift of the scope (`RuntimeGrid.ShiftOrigin`, `RuntimeGrid.ShiftOriginTo`), so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation pose. Each frame's origin first follows the render anchor ([`RenderAnchor`](#renderanchor), D29).
 
 ### BeginSimulation [#beginsimulation]
 
@@ -298,7 +301,7 @@ public static void BeginSimulation(Container space);
 public static void BeginSimulation(Container space, Transform predicted);
 ```
 
-Client: put `space`'s frame root at its simulation pose for a prediction step, so the predicted pawn simulates exactly as its worker does (D11): the identity less the frame's floating origin. Pair with [`EndSimulation`](#endsimulation). [`BeginSimulation`](#beginsimulation) first moves that origin near what is predicted.
+Client: put `space`'s frame at its simulation pose for a prediction step, so the predicted pawn simulates exactly as its worker does (D11): the pivot at the identity, the root at the identity under it, the members about the frame's floating origin as they always are (D29). Pair with [`EndSimulation`](#endsimulation). [`BeginSimulation`](#beginsimulation) first moves that origin near what is predicted.
 
 ### EndSimulation [#endsimulation]
 

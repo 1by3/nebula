@@ -11,7 +11,7 @@ public sealed class FrameCluster
 
 A group of things in a physics frame that are near each other, simulated in one Unity scene about one floating origin (`docs/frame-clusters.md`). A worker keeps one cluster for each group of members that are within [`PhysicsFrame.ClusterReach`](/docs/reference/containers/physics-frame#clusterreach) of each other ([`PhysicsFrames.ClusterPass`](/docs/reference/containers/physics-frames#clusterpass)), so far-apart places in one frame are each simulated near Unity's origin; a client keeps exactly one. [`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root), [`PhysicsFrame.Scene`](/docs/reference/containers/physics-frame#scene), [`PhysicsFrame.PhysicsScene`](/docs/reference/containers/physics-frame#physicsscene) and [`PhysicsFrame.Origin`](/docs/reference/containers/physics-frame#origin) answer for the current cluster ([`PhysicsFrames.Current`](/docs/reference/containers/physics-frames#current)).
 
-On a worker the cluster's [`Root`](#root) stays at the identity pose, and each *member* (a direct child of the root: a chunk of a planet's ground, an entity standing directly in the frame, the frame's interior geometry) carries the origin: it sits at its frame-local position less [`Origin`](#origin), worked out in double, so every position Unity composes under it stays small however large the frame is (D1). On a client the root sits at minus the origin and members keep their frame-local positions (D2). Read and write a member's pose through [`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof) and [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach), which hide the difference.
+The cluster's [`Root`](#root) stays at the identity pose under the frame's pivot, and each *member* (a direct child of the root: a chunk of a planet's ground, an entity standing directly in the frame, the frame's interior geometry) carries the origin: it sits at its frame-local position less [`Origin`](#origin), worked out in double, so every position Unity composes under it stays small however large the frame is (D1). A worker and a client hold the same layout (`docs/frame-clusters.md` D29): a client's one cluster follows its render anchor and what it predicts, and the pivot alone carries the frame's drawn pose. Read and write a member's pose through [`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof) and [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach).
 
 ## Properties
 
@@ -53,7 +53,7 @@ The cluster's physics scene: where queries about anything in the cluster belong.
 public Double3 Origin { get; }
 ```
 
-The cluster's floating origin: the frame-local point that sits at Unity's origin in the cluster's simulation space (`docs/container-tree.md` D19). Zero until a worker moves it with [`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin).
+The cluster's floating origin: the frame-local point that sits at Unity's origin in the cluster's simulation space (`docs/container-tree.md` D19), and on a client the point the frame is drawn about too (`docs/frame-clusters.md` D29). Zero until it is moved: by a worker ([`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin)), or by a client as its render anchor travels.
 
 ### Members [#members]
 

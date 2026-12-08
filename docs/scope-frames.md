@@ -165,7 +165,8 @@ only stand behind the door if its space is turned the way the door is.
   door on this worker still lands the entity to the millimetre. `InstancePoses.Turn(from, to)` is the turn a game applies
   to its own heading bookkeeping (a pawn's yaw) when its entity changes scope.
 - *A client draws each side turned for the other, only while cameras draw* (`DrawnScopes`, after the scene's render
-  origin and the frames' children are placed): each drawn scope that is not the anchor (the scope whose frame the view's
+  origin is placed; a frame's members carry the client's origin and do not move for drawing, `docs/frame-clusters.md`
+  D29): each drawn scope that is not the anchor (the scope whose frame the view's
   frame resolves to) has its root containers posed by its pose against the anchor, and, when the view is not the anchor,
   the cameras are posed by the view's pose; the anchor's roots are never moved. Everything is put back exactly when
   drawing ends, so simulation, prediction and every pose a game reads stay upright. *Since NEB-435 (`docs/portals.md`

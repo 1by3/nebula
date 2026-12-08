@@ -28,7 +28,7 @@ Measured in a game with a 204.8 km radius planet, one worker, two players (the g
 - A second effect is there even with everyone together: a hosted chunk container's `localPosition` is its
   frame-local centre (about 200 km on a planet), and Unity composes a child's position from the leaf up, so
   `transform.position` and `transform.localPosition` of anything standing in a chunk step by 8 to 16 mm on the
-  worker. D25 describes the same effect on a client and fixes it only while cameras draw.
+  worker. D25 describes the same effect on a client and fixed it only while cameras drew (until M6, §8i).
 
 The alternative, a worker for each place people gather, is what the cost model cannot afford: worker count would
 follow where players stand instead of how many there are. **How far apart the players of one worker are must never
@@ -73,7 +73,7 @@ keeps its frame-local `localPosition`. That is what makes the 8 to 16 mm floor: 
 the worker's permanent pose. An origin shift re-poses each member instead of moving one root; shifts are rare (once
 per `OriginShiftStep` travelled) and the cost is the same `SyncTransforms` the root move already paid.
 
-**D2 The client is not changed in the first pass.** A client holds one frame at a time at its simulation pose, about
+**D2 The client is not changed in the first pass.** *Superseded by D29 (M6, §8i): the client now holds D1's layout.* A client holds one frame at a time at its simulation pose, about
 one origin near its pawn, and has D25 for drawing. It keeps the root at `-Origin`. The helpers that read a member's
 frame-local position (§4) hide the difference. Moving the client to D1's pose is its own milestone (§8, M6): it would
 remove the draw-time child shift, which costs a client a re-pose of every child of the root twice a rendered frame.
@@ -364,7 +364,7 @@ every cluster with a body steps every tick.
 | M3 | `Near`, `Offset`, the ambiguity warning, the analyzer, user docs (`guides/physics-frames.mdx`) | analyzer tests; docs build |
 | M4 | The game adopts it; scale check | the game's two-player precision test repeated; 200 scattered bots on one worker within tick budget |
 | M5 | Clusters for a scope's own space | a scenario: two bodies 10^9 m apart in one scope on one worker |
-| M6 | The client holds its frame as D1 does, and the draw-time child shift goes | scenario 49 passes without `ShiftChildrenWhileDrawing` |
+| M6 | The client holds its frame as D1 does, and the draw-time child shift goes (done, §8i, D29) | scenario 49 passes without `ShiftChildrenWhileDrawing` |
 
 ## 8a. As built (M1, NEB-504)
 
@@ -372,11 +372,12 @@ D1 and D2 are built for one cluster per frame, with the helpers of D8 that M1 ne
 and why:
 
 - **One value tells the two layouts apart.** `FrameCluster.MemberOrigin` (internal) is the frame-local point a member's
-  `localPosition` is measured from: the cluster's origin on a worker, zero on a client. The root's simulation pose is
-  `MemberOrigin - Origin` (the identity on a worker, minus the origin on a predicting client), and every helper
+  `localPosition` is measured from: the cluster's origin on a worker, zero on a client (since M6, the origin on both,
+  D29). The root's simulation pose is `MemberOrigin - Origin` (the identity on a worker, minus the origin on a
+  predicting client; the identity on both since M6), and every helper
   (`LocalOf`, `Attach`, `RootOffset`, `LocalToSimulation`, `SimulationToLocalPrecise`, `PoseInSpace`, the registry's
   frame hash, `NetworkIdentity.LocalPosition` and `SetLocalPose`) reads it. Only `ShiftOrigin` asks the role
-  (`FrameCluster.MembersCarryOrigin`, true where frames are not rendered); a stored value rather than a role check
+  (`FrameCluster.MembersCarryOrigin`, true where frames are not rendered; gone since M6); a stored value rather than a role check
   everywhere means a frame never changes layout under its members.
 - **Anchors.** `Attach` remembers the exact `Double3` it put a member at, with the `localPosition` it wrote. An origin
   shift poses an anchored member again from that point; any other member, or an anchored one that has moved since, is
@@ -396,7 +397,8 @@ and why:
   poses (so adding and removing it always hit the same buckets whatever the origin), queries add `MemberOrigin`.
 - **Not changed:** `NetworkTransform`'s child transforms (`InLocalSpace`) sync the `localPosition` relative to their own
   parent, which is part of the entity, so they never see the root's layout. A root `NetworkTransform` goes through
-  `NetworkIdentity.LocalPosition`/`SetLocalPose`. The client's drawing (D25) and prediction poses are untouched.
+  `NetworkIdentity.LocalPosition`/`SetLocalPose`. The client's drawing (D25) and prediction poses are untouched (M6
+  changed them, §8i).
 
 For M2: `PhysicsFrame.Cluster` (internal) is the one cluster every call site uses; each becomes "the cluster of this
 member" or "the current cluster". Anchors are per cluster and must move with a member that changes cluster. The frame
@@ -941,6 +943,110 @@ chunk cell 2,048 m, reach 4,096 m):
 | A ship at 600 m/s across a seam between w1 and w2, 10^9 m out | handed over at tick 33 of 120; never off its line by 0.001 mm, never off its tick lattice by more than 0.063 mm, the client's view and the worker's 0.000 mm apart, simulated 3.3 km from Unity's origin on w2 |
 | An instance's two parts 10^9 m apart, crates resting on each | two clusters, the hall's about the pin; each step 0.000 mm, asleep, placed within 0.35 mm; the vault, placed 64 m-coarse on arrival, read back 0.32 mm from its row |
 | A grid taking over that instance's frame (parts 50,000 km apart) | every part about one origin again, the vault 2 m off its offset from the hall (a float 50,000 km out) |
+
+## 8i. M6 (NEB-509): the client holds its frame as the worker does
+
+Until M6 a client kept the root at minus its origin and every member at its frame-local position (D2), and drew a
+large frame about a render origin near the camera (`docs/container-tree.md` D25): the pivot at the carrier's pose
+times the render origin, the root at minus it, and, while cameras drew, the render origin moved from the root down to
+each of its direct children and back (`ShiftChildrenWhileDrawing`). That was every member of every frame written twice
+a rendered frame, and the transforms it dirtied synced again before the next query. M6 gives the client D1's layout,
+so the draw-time shift has nothing left to do. Nothing on the wire, in what is saved, or in the protocol changed for
+it: frame-local coordinates are the same numbers on every process, and the layout under the root is each process's
+own.
+
+**D29 A client's frame is laid out as a worker's: members carry one origin, which follows the render anchor.**
+
+- *Where things sit.* A client keeps one cluster per frame (as before). Its root stays at the identity under the
+  pivot, and each member sits at its frame-local position less the cluster's origin C, worked out in double, exactly
+  as on a worker (`FrameCluster.MemberOrigin` is C on both; the old `MembersCarryOrigin` switch is gone). `LocalOf`,
+  `PointOf`, `PlacedPosition`, `Attach`, `NetworkIdentity.LocalPosition` and `SetLocalPose` read and write through
+  that one value, so none of them asks which role it is in any more.
+- *How the frame is placed for drawing.* The pivot alone carries the drawn pose: at (T + R(S C), R, S), where (T, R, S)
+  is the carrier's pose and the sum is worked out in double (`PhysicsFrame.LocalToRenderPrecise(C)`, the carrier
+  itself composed in double through an outer drawn frame as before). A planet's frame that turns with its carrier turns
+  its pivot; nothing under the pivot is written for it. What Unity composes under the pivot is a member's offset from C
+  (at most about 2.6 km, see below) turned by R: a float rotation turns 2.6 km with about 0.2 mm of rounding, against
+  the centimetres that 200 km turned in float would cost. `SceneRenderOrigin` places the pivot from the same double
+  pose less its offset, as before.
+- *How it simulates.* A prediction step puts the pivot at the identity (the root is there already), so the members'
+  simulation poses are the worker's own layout about C: the only switch between the two roles is the pivot's pose, one
+  transform.
+- *Where C sits and when it moves.* By the worker's rule (`NextOrigin`: once the anchor is more than
+  `OriginShiftThreshold`, 2,048 m, from C, C moves to the anchor snapped to `OriginShiftStep`, 1,024 m). The anchor is
+  `PhysicsFrames.RenderAnchor`, else the content anchor (the pawn), read in the frame's coordinates (composed in
+  double when it stands under the root, through the frame's drawn pose when it stands in a frame inside it, a crew
+  member in a ship on the planet). `PoseForRender` moves C as it poses the frame; a prediction step moves it to what it
+  predicts when that is beyond the threshold (it rarely is: drawing keeps C near the anchor, and the anchor is the
+  pawn or its camera). An anchor outside the frame's container (a camera in orbit around a planet's frame) moves
+  nothing: what it sees of the frame is far enough away that a float's spacing at C does not show. With
+  `PhysicsFrame.UseRenderOrigin` off C goes back to, and stays at, the frame's own origin. A worker and a client may
+  hold different origins for the same frame; nothing that crosses between them names one.
+- *What a shift does.* The worker's own `ShiftOrigin`: every member posed again about the new C once (an anchored
+  member from its exact frame-local point), sleeping bodies put back to sleep, one `Physics.SyncTransforms`, and
+  `PhysicsFrame.Shifted` raised with the delta. Prediction and reconciliation state, interpolation buffers and the
+  owner's history are container-local and do not move (the history ring of a worker's lag compensation is not kept on
+  a client), so the entities' part of a worker's shift (`ShiftFrameIn`) is skipped, and `NetworkBehaviour.OnOriginShifted`
+  stays a worker's callback: a game's handlers were written for the caches its authority keeps, and a client moving a
+  frame's origin changed nothing a behaviour was handed. (Before M6 a client's prediction step moved the origin too, by
+  moving the root, and raised nothing either.) Physics bodies in the client's frame scene move with their
+  members, velocities untouched. Anything a game caches in member or simulation coordinates moves by the delta in
+  `Shifted`; anything it caches in frame-local or drawn coordinates does not move. The shift happens in `PoseForRender`
+  before the pivot is placed, or inside a prediction step, so the frame is never drawn half-shifted: scenario 49 checks
+  the drawn offsets from the camera across the shift frame, sub-millimetre.
+- *How often.* After a shift the anchor is within about 900 m of C (half a step on each axis), so the next comes after
+  about 1.2 to 2.9 km of travel: a pawn walking at 1.5 m/s shifts about every 13 to 30 minutes, a buggy at 20 m/s about
+  every 60 to 150 s, a ship at 200 m/s about every 6 to 15 s, something in low orbit inside a planet's frame at 7 km/s
+  about every 0.2 to 0.4 s. At most one shift per frame per frame. The threshold is twice the step, which is the
+  hysteresis: an anchor moving back and forth across a boundary does not shift again.
+- *What a shift costs.* One write per member plus the sync, once per shift, instead of two writes per member every
+  rendered frame (measured below).
+- *What it gives up.* Before M6 a member was drawn at its offset from a render origin that sat at the camera, so a
+  tool held in front of a camera held within 0.05 mm a frame. Now it is drawn at its offset from C, up to about 2.6 km,
+  so the float pose Unity composes under the pivot is good to a few hundredths of a millimetre, and turned through the
+  planet's rotation each frame it jitters by up to about 0.2 mm (scenario 49 measures 0.07 mm; a fifth of a 1080p
+  pixel at 0.4 m). A game holding its first-person items under the camera, which it places in double, sees none of
+  it. A game that needs more can lower `OriginShiftThreshold` and `OriginShiftStep`, which shifts the client (and the
+  worker) more often.
+- *Things a game put under `Root` or a `ContentRoot`.* As on a worker: a direct child of the root carries C, so put
+  it there with `Attach` (or `PlaceIn`, or by spawning) and read it with `LocalOf`. One written with its frame-local
+  numbers as its `localPosition` is right only while C is zero, which on a client is no longer always. Anything deeper
+  (under a member, a chunk's ground, a ship's interior) is unchanged.
+- *`Root.position` on a client* is the drawn position of C, not of the frame's origin. `PhysicsFrame.RenderPosition`,
+  `RenderRotation`, `LocalToRender` and `RenderToLocal` are what to read.
+
+**Measured** (`FrameRenderCostTests`, Editor, a client, a planet's frame turning, members in a ring around the pawn,
+300 frames each; median ms of a client's frame, the posing, one prediction step, the draw hooks and the sync after):
+
+| Members | Before: pose / predict / draw begin / draw end / sync / total | After: pose / predict / draw begin / draw end / sync / total | One shift |
+|---|---|---|---|
+| 300 | total 0.585 | 0.128 / 0.242 / 0.001 / 0.000 / 0.001 / 0.370 | 0.23 |
+| 1,000 | total 1.635 | 0.318 / 0.611 / 0.002 / 0.000 / 0.001 / 0.933 | 0.69 |
+| 3,000 | 1.08 / 2.03 / 1.139 / 0.345 / 0.806 / 5.414 | 0.923 / 1.725 / 0.004 / 0.000 / 0.001 / 2.685 | 2.70 |
+
+No allocation either way. The draw hooks and the sync after them went from about 2.3 ms to under 0.01 ms at 3,000
+members, which is the saving. A shift costs about as much as one frame's draw-time shift did, once every few seconds
+at most for a ship and every 13 minutes or more for a walking pawn, instead of every rendered frame. The frame in which
+the origin moves (a pawn moved 3 km) took 6.2 ms at 3,000 members (posing, a prediction step and the shift). Scenario
+49: a camera at 300 m/s over ground 205 km out moves the origin 3 times in 1,200 frames, each a single write per
+member, and the ground holds within 0.14 mm against the camera in the shift frames, 0.20 mm in the others; a pawn
+predicted at 250 m/s across 3 client shifts is never corrected and stands where its worker has it to under 0.001 mm; a
+tool held 0.4 m in front of a camera 20 km from Unity's origin holds within 0.073 mm a frame (under 0.05 mm before M6,
+about 4 mm without the scene render origin).
+
+**Public members.** `PhysicsFrames.ShiftChildrenWhileDrawing`, `RenderOriginThreshold` and `RenderOriginStep` are
+`[Obsolete]` and do nothing (a pinned game still compiles). `PhysicsFrame.RenderOrigin` is now C narrowed (it was the
+render origin; both are "the point the frame is drawn about"). `UseRenderOrigin` keeps its meaning (off: the client
+does not move the frame's origin). `BeginDrawing` and `EndDrawing` (internal, which a game may call by reflection
+around its own skinning pass) still move the scene near the camera and pose the drawn scopes; they move nothing under
+a frame. `PhysicsFrames.ShiftOrigin` may now be called on a client too.
+
+**What still costs every frame.** A planet that turns moves its pivot every rendered frame, and a prediction step
+moves the pivot to the identity and back: each pivot move dirties every collider in the frame, and the next
+`Physics.SyncTransforms` rewrites them all (NEB-445's hold already makes that once per rendered frame, not once per
+fixed step). That is the remaining part of a client's per-frame cost in a large turning frame, and it is the pose of
+the frame itself, not a shift: removing it would take a frame whose physics scene is never turned (drawing it with a
+turned camera instead), which is not M6.
 
 ## 9. Unity facts (from the spike)
 

@@ -134,8 +134,8 @@ roots are posed at the carrier's interpolated pose, outermost first (`PhysicsFra
 `NebulaClient.Update`), so everything after it, cameras included, sees one world. A scope's origin shift on a client
 (`RuntimeGrid.ShiftOrigin`, or any shift of the public world's origin) poses the frames again before it returns: the
 carriers moved with their chunks, and an origin rule run later in the same frame must read what stands in a frame
-where the shift put it, not a whole shift away. A large frame is posed about a render origin (D25). Around the prediction step and a
-reconcile replay, the local pawn's frame root is put back at the identity pose (`BeginSimulation`/`EndSimulation`),
+where the shift put it, not a whole shift away. A large frame is drawn about an origin near the camera (D25). Around the prediction step and a
+reconcile replay, the local pawn's frame pivot is put back at the identity pose (`BeginSimulation`/`EndSimulation`),
 so a predicted pawn simulates exactly as its worker does. The contract for game code: **`NetworkTick` runs in
 the simulation space of the entity's cluster (`docs/frame-clusters.md` §4); `Update`, `LateUpdate` and rendering see
 render space.** A worker simulates far-apart parts of one large frame in separate clusters, each with its own scene
@@ -215,34 +215,30 @@ worker, an entity is in one cluster at a time; clusters are at least one empty `
 in contact or within reach is ever split between two (`docs/frame-clusters.md` D3, D4), and a raycast in a cluster
 reaches everything within `ClusterReach` of where it starts.
 
-**D25 A client draws a large frame about a render origin near its camera.** A frame's root hangs under a
-pivot, the frame's top level. On a worker, and on a client while the frame simulates, the pivot stays at the identity.
-On a client drawing the frame, `PoseForRender` puts the pivot at (T + R(S O), R, S), worked out in double, and the
-root at (-O, identity) under it, where (T, R, S) is the carrier's pose. O, `PhysicsFrame.RenderOrigin`, is zero
-while the render anchor is within `RenderOriginThreshold` (256 m) of the frame's own origin, and otherwise the
-anchor's frame-local position snapped to `RenderOriginStep` (128 m), moved again once the anchor is the threshold
-away from it. The anchor is `PhysicsFrames.RenderAnchor` when a game sets one (its camera), else the client's content
-anchor (`NebulaClient.ActiveContentAnchor`).
+**D25 A client draws a large frame about an origin near its camera.** *As amended by NEB-509 (`docs/frame-clusters.md`
+D29, §8i); the draw-time child shift this section described is gone.* A frame's root hangs under a pivot, the frame's
+top level, and stays at the identity under it; each member (a direct child of the root) sits at its frame-local
+position less the frame's origin C, worked out in double, on a worker and on a client alike (`docs/frame-clusters.md`
+D1). On a worker, and on a client while the frame simulates, the pivot stays at the identity. On a client drawing the
+frame, `PoseForRender` puts the pivot at (T + R(S C), R, S), worked out in double, where (T, R, S) is the carrier's
+pose. C, `PhysicsFrame.RenderOrigin` on a client, follows the render anchor by the worker's own rule: once the anchor is
+more than `OriginShiftThreshold` (2,048 m) from it, it moves to the anchor snapped to `OriginShiftStep` (1,024 m), and
+every member is posed again about it once. The anchor is `PhysicsFrames.RenderAnchor` when a game sets one (its
+camera), else the client's content anchor (`NebulaClient.ActiveContentAnchor`).
 
 Why: Unity composes a child's world position from the leaf up. Under a root posed at (T, R), ground 205 km from a
 planet's centre was R × (205 km) + T in float, where a float is 1.6 cm apart; with the planet turning, R changes every
 frame, so that rounding changed every frame and differed per object, and the ground near the camera moved 3 cm and
-more against it. Under the pivot, a child's offset meets -O first, where the two cancel exactly, and only the
-difference, a few hundred metres, is turned: the ground holds to a fraction of a millimetre (scenario 49).
+more against it. With the members about C, what is turned is a member's offset from C, at most a few kilometres: the
+ground holds to a fraction of a millimetre (scenario 49). Something moving inside a chunk is composed as (its offset in
+the chunk + the chunk's offset from C), a few kilometres long, so it does not shake either.
 
-With -O on the root, something moving inside a chunk is still composed as (its offset h in the chunk + the chunk's
-offset C) in float before -O is met: (h + C) rounds at 200 km, by up to a centimetre and differently every frame as it
-moves, so a ship's hull and cockpit shook against the pilot's camera by 6 mm a frame. So while cameras draw, -O moves
-from the root down to the root's direct children: the root goes to zero under the pivot and each child to C - O (two
-floats this close subtract exactly), and every leaf's sum stays a few hundred metres long. The shift starts as cameras
-start drawing (`RenderPipelineManager.beginContextRendering`, or `Camera.onPreCull` in the built-in pipeline) and every
-root and child is put back exactly when they finish (`endContextRendering`, `Camera.onPostRender`). No game code, and
-nothing Nebula reads (interpolation, prediction, `NetworkIdentity.LocalPosition`, the wire), sees the shifted poses.
-`PhysicsFrames.ShiftChildrenWhileDrawing = false` turns it off. A worker needs none of this: its root's children
-carry the simulation origin permanently (D19, `docs/frame-clusters.md` D1), which is this shift made the worker's
-pose; the client keeps the draw-time shift until it adopts the same layout (`docs/frame-clusters.md` M6). A carrier standing in a frame that is drawn (a ship on
-a planet) has its own frame posed at its pose composed in double from its frame-local pose, not at Unity's
-`position`, which would round (h + C) the same way.
+Before NEB-509 the client kept its members at their frame-local positions with the root at minus a render origin O
+(256 m threshold, 128 m step), and while cameras drew moved O from the root down to every child and back
+(`ShiftChildrenWhileDrawing`): every member written twice a rendered frame. Now nothing under a frame moves for
+drawing, and `ShiftChildrenWhileDrawing`, `RenderOriginThreshold` and `RenderOriginStep` are obsolete and do nothing. A
+carrier standing in a frame that is drawn (a ship on a planet) has its own frame posed at its pose composed in double
+from its frame-local pose, not at Unity's `position`.
 
 **The scene render origin.** Unity holds every object's world matrix in float, in scene coordinates, and the camera
 and each object round to that grid on their own: 2 mm apart 16 to 32 km from Unity's origin, where a scope with large
@@ -254,13 +250,12 @@ Unity's origin:
 - what moves: the root objects of every loaded scene and of the don't-destroy-on-load scene (not screen-space overlay
   canvases), each frame's pivot, placed at its drawn pose in double less Δ rather than moved from a position already
   rounded kilometres out, every drawing camera outside those roots, and roots a game adds (`AddRoot`);
-- `SceneRenderOrigin.Shifted(Δ)` is raised once it has moved, before the frames' children take their render origins,
-  so a game that composes its camera in double places it at (its position - Δ) there, and offsets what a transform
+- `SceneRenderOrigin.Shifted(Δ)` is raised once it has moved, before the drawn scopes are posed, so a game that composes its camera in double places it at (its position - Δ) there, and offsets what a transform
   does not carry; `Restoring(Δ)` is raised before Nebula puts everything back;
-- `SceneRenderOrigin.Drawing(Δ)` is raised every time cameras start drawing, after both shifts (the scene's and the
-  frames' children's), with Δ zero when the scene is not moved: a game queues the draws it issues with its own world
+- `SceneRenderOrigin.Drawing(Δ)` is raised every time cameras start drawing, once everything is placed (the scene
+  moved, the drawn scopes posed; nothing under a frame moves, D29), with Δ zero when the scene is not moved: a game queues the draws it issues with its own world
   matrices there, reading every transform where it is drawn;
-- everything is put back exactly as drawing ends, children first, so game code, physics, prediction and Nebula's own
+- everything is put back exactly as drawing ends, so game code, physics, prediction and Nebula's own
   state never see it. Inside rendering callbacks positions are shifted, `Camera.main.transform.position` included;
   `SceneRenderOrigin.Offset` says by how much. Directional lights are unaffected by translation; point and spot
   lights, reflection probes and shadows move with the scene;
@@ -285,13 +280,12 @@ on a turning planet, to 0.013 mm a frame (4 mm without).
 
 The rules that keep it invisible to everything else:
 
-- The root's world pose is the carrier's to float precision. `PhysicsFrame.RenderPosition`, `RenderRotation` and
-  `RenderScale` hold it exactly, and `LocalToRender`, `LocalToRenderPrecise`, `RenderToLocal` and
-  `RenderToLocalPrecise` compose frame-local points into the drawn scene in double. Game code reads these, not
-  `Root.position`, which under a render origin is composed through the turned origin in float.
-- `BeginSimulation` ends any drawing shift and puts the pivot at the identity before it sets the root's simulation
-  pose, so a prediction step runs bit for bit as it did, never through a turned pivot; `EndSimulation` poses the frame
-  again. A frame that is simulating is never shifted for drawing.
+- The frame's world pose is the carrier's. `PhysicsFrame.RenderPosition`, `RenderRotation` and `RenderScale` hold it
+  exactly, and `LocalToRender`, `LocalToRenderPrecise`, `RenderToLocal` and `RenderToLocalPrecise` compose frame-local
+  points into the drawn scene in double. Game code reads these, not `Root.position`, which on a client is where the
+  frame's origin C is drawn, not its centre (D29).
+- `BeginSimulation` ends any drawing and puts the pivot at the identity (the root is there already), so a prediction
+  step runs in the worker's own layout about C, never through a turned pivot; `EndSimulation` poses the frame again.
 - Moving a frame moves every collider in it, and the next `Physics.SyncTransforms` rewrites each one: a dense frame (a
   generated town, 8,000 colliders) cost about 2 ms a move (NEB-445). So a pose is written only where it differs, and
   `EndSimulation(hold: true)` leaves the frame at its simulation pose for the next step: `NebulaClient` holds it across
@@ -301,11 +295,10 @@ The rules that keep it invisible to everything else:
   for the next fixed step's hold, so a frame moves at most once there and once back each rendered frame.
   `InSimulationPose` is true while a frame is held, so every conversion reads it where it stands; drawing and
   `PoseForRender` release it. The simulation pose itself is unchanged: the same root pose, origin and order of steps.
-- A frame whose content stays near its own origin (a ship's) never gets one while the anchor is aboard; a frame inside
-  another (a ship on a planet) is posed from its carrier as drawn through the outer frame's render origin, outermost
-  first.
-- `PhysicsFrame.UseRenderOrigin = false` turns it off for one frame, `RenderOriginThreshold = float.PositiveInfinity`
-  for all. A root a game reparented is posed directly, as before.
+- A frame whose content stays near its own origin (a ship's) keeps C at zero while the anchor is aboard; a frame inside
+  another (a ship on a planet) is posed from its carrier as drawn through the outer frame, outermost first.
+- `PhysicsFrame.UseRenderOrigin = false` keeps one frame's C at its own origin. A root a game reparented is posed
+  directly at the pivot's pose.
 - Nothing changes on the wire, in persistence or on a worker.
 
 ## 4. Per-frame-root origins and interest
@@ -610,7 +603,7 @@ carrier of its own (a ship's frame is local to the ship). Scenario 45 pins the n
 | 41 | A planet's ground as a grid hosted by the planet (D22), nothing leased statically: allocated around a ground pawn on one worker, a second pawn on the other and a ship flying scenario 40's lap at 300 m/s; the ship never stands in the box outside a leased chunk, each chunk it enters was leased ahead of it, the ground behind it retires, and a restart brings back a crate standing in a hosted chunk under the planet's own restored container | `ConformanceCarrierHostedGridTests`, plus `HostedChunkGridTests` |
 | 43 | A `Portal` (an `InstanceBoundary` until NEB-428) in a chunk hosted by a framed carrier (NEB-394): its face is read out of the carrier's frame, as an entity's is, so the instance is prepared at the door; a player on the planet enters it and leaves back into the planet's chunk, in its frame | `ConformanceFramedPortalTests` |
 | 77 | A framed ship (B) enters, rides in and leaves a framed carrier (A, 40 × 100 m, a bay leased on its own) cruising at 200 m/s and turning at 6°/s, on one and two workers: no position error at either crossing, riders in their seats, B's frame reading its motion relative to A from the first tick (D26), a body turning with A standing still in it; origin shifts of A, of B and of both on one tick moving nothing; B leaving with A's velocity and ω × r, drawn on a client without a jump; a rider walking from B into A and back, predicted on its own client with no correction; a ship predicted by its pilot three ticks ahead, the carrier's state a tick behind the ship's, crossing into and out of A, translating at 25 and 100 m/s, and of a carrier 10,000 km from the scene's origin, with no correction and its pose written at each crossing to the hundredth of a millimetre; a carrier 10,000 km (or 1.3e7 m) from the scene's origin whose frame reads its 25 m/s within 0.05 m/s every tick and hands it to a rider stepping out; a late joiner drawing both nested; persistence and `CargoPolicy.Stow` at depth two; A crossing a worker seam with B and its rider, carrier first, in one tick; and the overlapping-box rule | `ConformanceNestedFramedCarrierTests` |
-| 49 | A large frame on a client (D11, D19, D25): a scope's origin shift poses the frames at once, so `KeepOriginNear` on a pawn on a framed planet run after a game's own rule never shifts back over 1,000 frames; a scope's shift leaves the history of what stands in a frame alone; ground 205 km out on a planet turning at 8.5e-4 rad/s holds within a millimetre against the camera over 1,000 frames under a render origin (about 3 cm without); the frame's world pose is unchanged; prediction runs bit for bit at the simulation pose; a ship on the planet is drawn through the planet's render origin and needs none of its own; a body moving at 100 m/s in a chunk 205 km out, with a camera riding it and the scene's origin kept within 1 km of the camera, holds within half a millimetre a frame while cameras draw (about 14 mm a frame with -O left on the root); drawing puts every root and child back exactly and never overlaps a prediction step; a tool 0.4 m in front of a camera 20 km from Unity's origin, through the turning frame, holds within 0.05 mm a frame under the scene render origin (about 4 mm without) | `ConformanceFrameRenderOriginTests` |
+| 49 | A large frame on a client (D11, D19, D25 as amended by NEB-509, `frame-clusters.md` D29): a scope's origin shift poses the frames at once, so `KeepOriginNear` on a pawn on a framed planet run after a game's own rule never shifts back over 1,000 frames; a scope's shift leaves the history of what stands in a frame alone; the client's members carry the frame's origin, which follows the camera by the worker's rule, and drawing moves nothing under a frame; ground 205 km out on a planet turning at 8.5e-4 rad/s holds within a millimetre against the camera over 1,000 frames (about 3 cm without an origin); the frame's world pose is unchanged; prediction runs bit for bit at the simulation pose; a ship on the planet is drawn through the planet's origin and needs none of its own; a body moving at 100 m/s in a chunk 205 km out, with a camera riding it, holds within half a millimetre a frame while cameras draw; ground under a camera at 300 m/s holds within half a millimetre in the frames the origin moves and between them; a pawn predicted at 250 m/s across client origin shifts is never corrected; a client entity crosses between two frames and between a frame and scope space about the client's origin to a millimetre; a tool 0.4 m in front of a camera 20 km from Unity's origin, through the turning frame, holds within 0.2 mm a frame under the scene render origin (about 4 mm without) | `ConformanceFrameRenderOriginTests` |
 
 Tier limit (B, `ConformanceMesh`): the container registry is process-wide, so of two workers' copies of one carrier
 only the last registered owns the box and its frame. Scenario 21's two-worker case keeps the copies' poses in step.

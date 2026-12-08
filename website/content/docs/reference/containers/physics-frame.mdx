@@ -109,7 +109,7 @@ The worker's automatic origin shifts ([`PhysicsFrames.AutoShift`](/docs/referenc
 public bool UseRenderOrigin { get; set; } = true;
 ```
 
-Whether this frame may be drawn about a render origin near the camera (D25). On by default; a game turns it off for a frame it poses itself. A frame whose content stays near its own origin (a ship's) never uses one whatever this says, as long as the anchor stays within [`PhysicsFrames.RenderOriginThreshold`](/docs/reference/containers/physics-frames#renderoriginthreshold).
+Whether a client may move this frame's origin ([`Origin`](#origin)) to follow its render anchor and what it predicts (`docs/frame-clusters.md` D29). On by default; with it off the client's origin stays at the frame's own (zero), and what stands far from it is drawn and predicted with a float's spacing at that distance (a centimetre 200 km out). A frame whose content stays near its own origin (a ship's) never moves it either way.
 
 ### RenderOrigin [#renderorigin]
 
@@ -117,7 +117,7 @@ Whether this frame may be drawn about a render origin near the camera (D25). On 
 public Vector3 RenderOrigin { get; }
 ```
 
-The frame-local point the frame is drawn about on a rendering client (D25): zero while the render anchor is near the frame's own origin, else the anchor's frame-local position snapped to [`PhysicsFrames.RenderOriginStep`](/docs/reference/containers/physics-frames#renderoriginstep). Always zero on a worker.
+The frame-local point the frame is drawn about on a rendering client: its origin ([`Origin`](#origin)), narrowed, which a client keeps near its render anchor by the worker's rule ([`PhysicsFrames.OriginShiftThreshold`](/docs/reference/containers/physics-frames#originshiftthreshold), [`PhysicsFrames.OriginShiftStep`](/docs/reference/containers/physics-frames#originshiftstep), `docs/frame-clusters.md` D29). Always zero on a worker.
 
 ### RenderPosition [#renderposition]
 
@@ -125,7 +125,7 @@ The frame-local point the frame is drawn about on a rendering client (D25): zero
 public Vector3 RenderPosition { get; }
 ```
 
-Where the frame is drawn: its carrier's position as [`PhysicsFrames.PoseForRender`](/docs/reference/containers/physics-frames#poseforrender) last posed it (on a worker, and before the first pose, the carrier's current one). Read this rather than `Root.position`, which under a render origin is composed in float through the turned origin.
+Where the frame is drawn: its carrier's position as [`PhysicsFrames.PoseForRender`](/docs/reference/containers/physics-frames#poseforrender) last posed it (on a worker, and before the first pose, the carrier's current one). Read this rather than `Root.position`, which on a client is composed in float through the turned origin (D29).
 
 ### RenderRotation [#renderrotation]
 
@@ -159,7 +159,7 @@ Raised on a worker after members of this frame moved from one cluster to another
 public event Action<Vector3> Shifted;
 ```
 
-Raised after this frame's origin moved: the delta every cached simulation-space position of this frame gets (pose history, interpolation buffers and game caches are moved by Nebula for its own entities).
+Raised after this frame's origin moved: the delta every cached simulation-space position of this frame gets (pose history, interpolation buffers and game caches are moved by Nebula for its own entities), and every `localPosition` of a member (a direct child of the root) got. On a worker, and on a client as its render anchor travels (`docs/frame-clusters.md` D29).
 
 ## Methods
 

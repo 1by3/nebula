@@ -133,6 +133,30 @@ public static readonly ProfilerMarker ClientPredict = new ProfilerMarker("nebula
 
 The fixed step's prediction of the local pawn and what it drives.
 
+### DrawBegin [#drawbegin]
+
+```csharp
+public static readonly ProfilerMarker DrawBegin = new ProfilerMarker("nebula.draw.begin");
+```
+
+A client's cameras starting to draw: the scene moved near the camera, the drawn scopes posed, and the game's `SceneRenderOrigin.Shifted` and `Drawing` handlers (`docs/container-tree.md` D25). Nothing under a physics frame moves (`docs/frame-clusters.md` D29).
+
+### DrawEnd [#drawend]
+
+```csharp
+public static readonly ProfilerMarker DrawEnd = new ProfilerMarker("nebula.draw.end");
+```
+
+A client's cameras done drawing: the game's `SceneRenderOrigin.Restoring` handlers, and everything [`DrawBegin`](#drawbegin) moved put back.
+
+### DrawHandlers [#drawhandlers]
+
+```csharp
+public static readonly ProfilerMarker DrawHandlers = new ProfilerMarker("nebula.draw.handlers");
+```
+
+The game's `SceneRenderOrigin.Shifted`, `Drawing` and `Restoring` handlers, inside [`DrawBegin`](#drawbegin) and [`DrawEnd`](#drawend).
+
 ### Replay [#replay]
 
 ```csharp

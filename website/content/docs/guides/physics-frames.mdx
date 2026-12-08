@@ -292,11 +292,13 @@ When a worker simulates things far apart on one planet, one origin can't be near
 
 ### Draw a turning planet without shaking
 
-A client draws everything in a frame through the frame's pose. When a planet turns, ground 200 km from its centre would be rounded differently every frame, and it would shake by centimeters against the camera. To prevent this, Nebula draws a frame about a point near the camera, called the render origin, once the camera is more than `PhysicsFrames.RenderOriginThreshold` (256 m) from the frame's own origin. The ground near the camera then holds still to within a fraction of a millimeter. A ship's frame, whose contents stay near its origin, is drawn as before.
+A client draws everything in a frame through the frame's pose. When a planet turns, ground 200 km from its centre would be rounded differently every frame, and it would shake by centimeters against the camera. To prevent this, a client holds each frame about a floating origin near the camera, as a worker does near what it simulates: the objects directly under the frame's root are placed relative to that origin, and only the frame's top-level object carries the planet's turn. Once the camera is more than `PhysicsFrames.OriginShiftThreshold` (2,048 m) from the origin, Nebula moves the origin to it, in steps of `PhysicsFrames.OriginShiftStep` (1,024 m), and places the frame's objects again once. The ground near the camera holds still to within a fraction of a millimeter, and nothing in the frame moves while cameras draw. A ship's frame, whose contents stay near its origin, keeps its own.
 
-The render origin follows the client's content anchor: the local player's pawn, or the transform you passed to `NebulaClient.SetContentAnchor`. If your camera can be far from that anchor, set `PhysicsFrames.RenderAnchor` to the camera's transform.
+The origin follows the client's content anchor: the local player's pawn, or the transform you passed to `NebulaClient.SetContentAnchor`. If your camera can be far from that anchor, set `PhysicsFrames.RenderAnchor` to the camera's transform. When the origin moves, `PhysicsFrame.Shifted` is raised on the client too: move any position you cache relative to the frame's root by the delta. `NetworkBehaviour.OnOriginShifted` stays a worker's callback. Positions in the frame's own coordinates, which is what `LocalPosition`, `FramePosition` and `LocalOf` return, don't move.
 
-Under a render origin, the frame root's `position` is no longer exact. To place something at a frame-local point for drawing, use the frame's render pose instead:
+So on a client, as on a worker, put something directly in a frame with `frame.Attach(transform, localPoint)` and read where it is with `frame.LocalOf(transform)`. A `localPosition` written with frame-local numbers directly under the root is right only while the origin is zero. Anything deeper (under a chunk, inside a ship) is unaffected.
+
+The frame root's `position` is where the frame's origin is drawn, not the planet's centre. To place something at a frame-local point for drawing, use the frame's render pose instead:
 
 ```csharp
 var frame = planet.Carried.Frame;
@@ -307,8 +309,6 @@ Quaternion tilt = frame.RenderRotation;                 // and how it is turned
 ```
 
 `localPoint` and `drawnPoint` stand for positions in your game. `LocalToRenderPrecise` and `RenderToLocalPrecise` take and return `Double3` values.
-
-While cameras draw, Nebula also moves the render origin from the frame's root onto the root's direct children, so a ship or vehicle moving inside a chunk far from the planet's center holds still too. It puts every object back exactly when drawing ends, so your scripts never see the change. If your game draws outside Unity's camera callbacks, set `PhysicsFrames.ShiftChildrenWhileDrawing = false`.
 
 Unity stores every object's position in scene coordinates, and a float is about 2 mm apart 20 km from the scene's origin, where a scope with large origin cells can leave the camera. So while cameras draw, Nebula also moves the whole scene near the camera (`SceneRenderOrigin`): once the camera is more than 1,024 m from the scene's origin, it moves every root object of the loaded scenes, each frame and the cameras by the camera's position rounded to 64 m, and puts them back when drawing ends.
 
@@ -322,7 +322,7 @@ Unity stores every object's position in scene coordinates, and a float is about 
   `cameraTransform` and `eyePosition` (a `Double3`) stand for your camera and its position. Nebula puts the camera back after drawing.
 - Nebula can't move what a transform doesn't carry: world-space particles, trails and lines, statically batched meshes, light probes, and meshes you draw with your own matrices. Offset them in `Shifted` and `Restoring`, or turn the scene shift off with `SceneRenderOrigin.Enabled = false`.
 - Particles in a custom simulation space don't follow the shift either: Unity places them from that space's pose when it simulates them, not when it draws them. If a particle system should follow, simulate it in local space under the transform instead.
-- To queue draws you issue with your own world matrices (instanced meshes), use `SceneRenderOrigin.Drawing`. Nebula raises it every time cameras start drawing, after it has moved both the scene and the frames' children, so every transform reads where it's drawn. The offset is zero when the scene isn't moved:
+- To queue draws you issue with your own world matrices (instanced meshes), use `SceneRenderOrigin.Drawing`. Nebula raises it every time cameras start drawing, once the scene is moved, so every transform reads where it's drawn. The offset is zero when the scene isn't moved:
 
   ```csharp
   SceneRenderOrigin.Drawing += offset => QueueInstancedDraws(offset);
@@ -333,7 +333,7 @@ Unity stores every object's position in scene coordinates, and a float is about 
 - Keep your `Shifted`, `Drawing` and `Restoring` handlers cheap: they run every frame. Moving thousands of world-space particles there and back with `GetParticles` and `SetParticles` costs milliseconds a frame. A particle system that simulates in local space under a moved transform follows the shift for free. The `nebula.draw.handlers` profiler marker shows what your handlers cost.
 - Moving the scene and putting it back marks every moved transform as changed, so Unity recomputes the bounds of the renderers under them and, at the next `Physics.SyncTransforms`, the poses of their colliders, even though nothing ends up anywhere new. The `nebula.draw.begin` and `nebula.draw.end` markers show the move itself.
 
-To turn render origins off for one frame, set `frame.UseRenderOrigin = false`. To turn them off everywhere, set `PhysicsFrames.RenderOriginThreshold = float.PositiveInfinity`. Prediction is not affected either way: a predicted pawn always simulates at the frame's exact simulation pose.
+To keep one frame's origin at its own centre on the client, set `frame.UseRenderOrigin = false`: what stands far from the centre is then drawn and predicted with a float's spacing at that distance. `PhysicsFrames.ShiftChildrenWhileDrawing`, `RenderOriginThreshold` and `RenderOriginStep` are obsolete and do nothing. A predicted pawn always simulates in the same layout as on its worker, about the client's origin.
 
 ## Stream a planet's ground around players
 
