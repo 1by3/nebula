@@ -336,6 +336,14 @@ public Double3 ScopePositionPrecise { get; }
 
 Where the entity stands in its scope's own space, composed in double from its pose in its frame and the frames' poses ([`PhysicsFrames.ConvertLocal`](/docs/reference/containers/physics-frames#convertlocal)): [`ToScope`](#toscope) of its position without the float rounding of a frame far from the scope's origin. What a translation between two scopes is worked out from ([`NebulaWorker.TryCommitTransfers`](/docs/reference/worker/nebula-worker#trycommittransfers)).
 
+### FramePosition [#frameposition]
+
+```csharp
+public Double3 FramePosition { get; }
+```
+
+Where the entity stands in its [`Space`](#space)'s frame, in that frame's own (frame-local) coordinates, in double ([`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof)): composed from the local poses under the frame's root, so it is exact however far from the frame's centre the entity is (a player in a chunk 200 km out on a planet), and the same on a worker and on a client. An entity in no frame reads its position in its scope's own space, composed the same way from the local poses up to its scene.
+
 ### ContainerIndex [#containerindex]
 
 ```csharp

@@ -165,9 +165,10 @@ A velocity of a body at `point` (in space `from`) expressed in space `to`: rotat
 
 ```csharp
 public static void ShiftOrigin(PhysicsFrame frame, Vector3 origin);
+public static void ShiftOrigin(PhysicsFrame frame, Double3 origin);
 ```
 
-Move `frame`'s floating origin to the frame-local point `origin` (D19): its root, and with it everything in the frame, moves in simulation space so that point sits at Unity's origin. Frame-local coordinates do not change, so nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved with it, and [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) reports the delta for anything else. Worker only: a client renders every frame at its world pose.
+Move `frame`'s floating origin to the frame-local point `origin` (D19): everything in the frame moves in simulation space so that point sits at Unity's origin. The frame's root stays at the identity; each of its direct children is posed again about the new origin (`docs/frame-clusters.md` D1), from its exact frame-local point when it was placed with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach). Frame-local coordinates do not change, so nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved with it, and [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) reports the delta for anything else. Worker only: a client renders every frame at its world pose.
 
 ### CommonSpace [#commonspace]
 

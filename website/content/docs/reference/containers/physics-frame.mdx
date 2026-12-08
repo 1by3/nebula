@@ -11,7 +11,17 @@ public sealed class PhysicsFrame
 
 A container's own physics frame: a local physics scene in which the container stands still (`docs/container-tree.md` §3). Everything the container holds is parented under [`Root`](#root), so in simulation space (every worker, and a client while it predicts) positions inside the frame are container-local and "down" is the container's own down.
 
+The frame is simulated in [`Clusters`](#clusters) (one for now, `docs/frame-clusters.md`). On a worker the root stays at the identity and each direct child of it carries the floating origin (D1), so read a pose in the frame with [`LocalOf`](#localof) and put something into it with [`Attach`](#attach) rather than through `localPosition` under the root.
+
 ## Properties
+
+### Clusters [#clusters]
+
+```csharp
+public IReadOnlyList<FrameCluster> Clusters { get; }
+```
+
+The clusters the frame is simulated in (`docs/frame-clusters.md`). Exactly one for now.
 
 ### Owner [#owner]
 
@@ -27,7 +37,7 @@ The container that owns this frame.
 public Transform Root { get; }
 ```
 
-The frame root: every entity and fixed child container inside the frame hangs under it.
+The frame root: every entity and fixed child container inside the frame hangs under it. On a worker it stays at the identity pose and its direct children carry the floating origin; place things in the frame with [`Attach`](#attach) and read where they are with [`LocalOf`](#localof).
 
 ### Scene [#scene]
 
@@ -67,7 +77,7 @@ The frame's pose is driven by an entity (its carrier), so only that entity's aut
 public Vector3 Origin { get; }
 ```
 
-The frame's floating origin (`docs/container-tree.md` D19): the frame-local point that sits at Unity's origin in simulation space. Zero until the worker moves it with [`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin); a planet's frame is large, and physics a few thousand kilometres from Unity's origin would be imprecise. A client keeps one too, near what it predicts in the frame, by the same rule ([`PhysicsFrames.BeginSimulation`](/docs/reference/containers/physics-frames#beginsimulation)).
+The frame's floating origin (`docs/container-tree.md` D19): the frame-local point that sits at Unity's origin in simulation space. Zero until the worker moves it with [`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin); a planet's frame is large, and physics a few thousand kilometres from Unity's origin would be imprecise. A client keeps one too, near what it predicts in the frame, by the same rule ([`PhysicsFrames.BeginSimulation`](/docs/reference/containers/physics-frames#beginsimulation)). Narrowed from the cluster's [`FrameCluster.Origin`](/docs/reference/containers/frame-cluster#origin), which is held in double.
 
 ### KeepOriginLevel [#keeporiginlevel]
 
@@ -133,6 +143,7 @@ Raised after this frame's origin moved: the delta every cached simulation-space 
 
 ```csharp
 public Vector3 LocalToSimulation(Vector3 local);
+public Vector3 LocalToSimulation(Double3 local);
 ```
 
 A frame-local position (container-local) where it sits in simulation space right now.
@@ -144,6 +155,37 @@ public Vector3 SimulationToLocal(Vector3 position);
 ```
 
 A simulation-space position inside this frame as a frame-local (container-local) one.
+
+### SimulationToLocalPrecise [#simulationtolocalprecise]
+
+```csharp
+public Double3 SimulationToLocalPrecise(Vector3 position);
+```
+
+[`SimulationToLocal`](#simulationtolocal) in double: a simulation-space position inside this frame as an exact frame-local one, wherever in the frame it is.
+
+### LocalOf [#localof]
+
+```csharp
+public Double3 LocalOf(Transform t);
+```
+
+Where `t` stands in this frame's own (frame-local, container-local) coordinates, in double. Composed from the local poses between it and the frame's root when it hangs under the root, as everything the frame holds does, so it is exact at any distance from the frame's centre and the same on a worker and on a client, at either pose of the root. Something not under the root is read through the frame's simulation pose, or its drawn pose on a client that is drawing the frame.
+
+### Attach [#attach]
+
+```csharp
+public void Attach(Transform t, Double3 frameLocal, Quaternion localRotation);
+public void Attach(Transform t, Double3 frameLocal);
+```
+
+Put `t` in this frame at the frame-local point `frameLocal`, turned by `localRotation` in the frame's axes: it is parented under the frame's root (and moved into the frame's scene first when it is in another), as a member of the frame's cluster, and moves with it. This is what a game uses to put content into a frame, instead of parenting under [`Root`](#root) and writing a frame-local `localPosition`, which is right only while the frame's origin is zero (a ship's frame): on a worker the root's direct children carry the floating origin (`docs/frame-clusters.md` D1). The point is kept exactly, so an origin shift puts `t` back at it and [`LocalOf`](#localof) reads it back exactly, as long as nothing else has moved `t` since.
+
+| Parameter | Description |
+| --- | --- |
+| `t` | What to put in the frame. Its children come with it. |
+| `frameLocal` | Where, in the frame's own coordinates. |
+| `localRotation` | Its rotation in the frame's axes. |
 
 ### LocalToRender [#localtorender]
 

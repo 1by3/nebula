@@ -225,7 +225,7 @@ The space what this container holds lives in: its own frame when it has one, oth
 public Transform ContentRoot { get; }
 ```
 
-The transform what this container holds is parented under: the root of its physics frame when it has one ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root)), otherwise its own transform. Entities and fixed child containers hang here, so their local pose is their container-local pose either way.
+The transform what this container holds is parented under: the root of its physics frame when it has one ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root)), otherwise its own transform. Entities and fixed child containers hang here. Under a frame's root, read their container-local pose with [`NetworkIdentity.LocalPosition`](/docs/reference/core/network-identity#localposition) or [`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof), and place them with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach): on a worker the root's direct children carry the frame's floating origin, so their `localPosition` is container-local only while that origin is zero.
 
 ### Frame [#frame]
 

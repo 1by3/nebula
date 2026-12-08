@@ -1,0 +1,64 @@
+---
+title: "FrameCluster"
+description: "A group of things in a physics frame that are near each other, simulated in one Unity scene about one floating origin (docs/frame-clusters.md)."
+---
+
+<div className="text-sm text-fd-muted-foreground">Class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/PhysicsFrames.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/PhysicsFrames.cs)</div>
+
+```csharp
+public sealed class FrameCluster
+```
+
+A group of things in a physics frame that are near each other, simulated in one Unity scene about one floating origin (`docs/frame-clusters.md`). Every frame has exactly one cluster for now, which holds everything in the frame; [`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root), [`PhysicsFrame.Scene`](/docs/reference/containers/physics-frame#scene), [`PhysicsFrame.PhysicsScene`](/docs/reference/containers/physics-frame#physicsscene) and [`PhysicsFrame.Origin`](/docs/reference/containers/physics-frame#origin) answer for it.
+
+On a worker the cluster's [`Root`](#root) stays at the identity pose, and each *member* (a direct child of the root: a chunk of a planet's ground, an entity standing directly in the frame, the frame's interior geometry) carries the origin: it sits at its frame-local position less [`Origin`](#origin), worked out in double, so every position Unity composes under it stays small however large the frame is (D1). On a client the root sits at minus the origin and members keep their frame-local positions (D2). Read and write a member's pose through [`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof) and [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach), which hide the difference.
+
+## Properties
+
+### Frame [#frame]
+
+```csharp
+public PhysicsFrame Frame { get; }
+```
+
+The frame this cluster is part of.
+
+### Root [#root]
+
+```csharp
+public Transform Root { get; }
+```
+
+The cluster's root: the members hang under it. At the identity pose on a worker.
+
+### Scene [#scene]
+
+```csharp
+public Scene Scene { get; }
+```
+
+The Unity scene the cluster simulates in; invalid in the Editor outside play mode without a test scene factory.
+
+### PhysicsScene [#physicsscene]
+
+```csharp
+public PhysicsScene PhysicsScene { get; }
+```
+
+The cluster's physics scene: where queries about anything in the cluster belong.
+
+### Origin [#origin]
+
+```csharp
+public Double3 Origin { get; }
+```
+
+The cluster's floating origin: the frame-local point that sits at Unity's origin in the cluster's simulation space (`docs/container-tree.md` D19). Zero until a worker moves it with [`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin).
+
+## Methods
+
+### ToString [#tostring]
+
+```csharp
+public override string ToString();
+```
