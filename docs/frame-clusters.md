@@ -179,7 +179,8 @@ an `OnTriggerEnter` or `OnCollisionEnter` in worker code that does not check it.
 
 Simulation space is now per cluster. The contract in container-tree D11 becomes: **`NetworkTick` runs in the
 simulation space of the entity's cluster.** A simulation-space `Vector3` means something only together with the
-cluster it was read in. Two entities in different clusters can have the same `transform.position`.
+cluster it was read in. Each cluster has its own region of simulation space (D12), so two entities in different
+clusters never have nearby positions, and a member's position says which cluster it is in.
 
 What does not change, because none of it is in simulation space: the wire (container-local, D24), persistence, region
 keys, the gateway's absolute records, ghosts' poses, client prediction.
@@ -208,9 +209,39 @@ using (PhysicsFrames.Near(entity))            // or Near(frame, Double3 frameLoc
 }
 ```
 
-Outside any callback and any `Near`, a frame with several clusters answers for its cluster with the most
-authoritative entities and, in the Editor and development builds, logs one warning per call site saying the call is
-ambiguous. With one cluster there is nothing to warn about.
+Outside any callback and any `Near`, a frame with several clusters answers by position where the call has one (D12)
+and otherwise for its cluster with the most authoritative entities, which in the Editor and development builds logs
+one warning per call site saying the call is ambiguous. With one cluster there is nothing to warn about.
+
+**D12 Each cluster has its own region of simulation space.** Added after M2, from the audit of the first game with a
+planet-sized frame: about fifty of its services run outside an entity's callback, and about twenty-five of its loops
+compare the scene positions of every player, NPC or ship. With every cluster at Unity's origin, two things 100 km
+apart both have small positions, so a distance test between them reads as near, and a position alone does not say
+which cluster it is in. So each cluster takes a **claim**: a box of simulation space, the bounds of its cells padded
+by half a `ClusterReach` on every side, placed on a lattice as near Unity's origin as there is room. Claims never
+intersect. Clusters keep their own physics scenes; only where each sits changes.
+
+- **Members of different clusters are at least `ClusterReach` apart in simulation coordinates.** A distance test
+  under `ClusterReach` between two positions read from transforms gives the right answer whatever clusters they are
+  in: not near.
+- **Without a current cluster, the frame answers by position.** `SimulationToLocal(s)` and `PhysicsSceneAt(s)` go
+  through the claim that contains `s`. `LocalToSimulation(p)` goes through the cluster that has a cell within half a
+  reach of `p`; for a `p` near no cluster a claim is reserved, so a thing placed at the returned position is at `p`,
+  and a reservation nothing uses is dropped. A manager that reads a member's `transform.position` and converts it, or
+  casts a ray from it, is right without naming a cluster.
+- **With a current cluster (D7), nothing changes.** Everything converts through it, both ways, so a point 50 km from
+  the entity has the right direction and distance. What is wrong there, as before, is the raw `transform.position`
+  of a member of another cluster: D9's lint flags it, and `LocalOf` and `Offset` are the answer. A manager that
+  steers one entity towards a far point does it inside `Near(entity)`.
+- **A frame that never has a second cluster is as it was.** The first cluster's claim is centred on Unity's origin.
+- **A claim that would meet another moves one of them.** When a cluster grows that far, the one with fewer collider
+  GameObjects (D11) takes a new claim. For its members that is an origin shift (`OnOriginShifted`), and sleepers stay
+  asleep. A freed claim is reused; no cluster moves to close a gap.
+
+The price is precision. A cluster's float step is that of where its claim sits, not of Unity's origin: 0.5 mm from
+4 to 8 km, 1 mm to 16 km, 2 mm to 32 km. Claims of one-cell clusters are two reaches apart, so at a reach of 2,048 m
+about 250 clusters fit within 16 km, and at 3,072 m about 80 within 16 km and 600 within 32 km (estimates; §8c has
+the measured layout). Against that, a planet's single origin today gives 8 to 16 mm at 205 km.
 
 **D8 Positions that leave a cluster go in double, frame-local.** New, and the same on worker and client:
 
@@ -301,6 +332,7 @@ every cluster with a body steps every tick.
 | M0 | Spike: Unity's cost and behaviour for many physics scenes and for moving bodies between them (done) | §9 |
 | M1 | Members carry the origin (D1) on the worker, one cluster; `LocalOf`, `Attach`, the precise conversions | a conformance scenario: a body in a chunk 200 km out steps under 0.1 mm; every existing scenario passes |
 | M2 | Several clusters: the pass, merge, split, moving members, the current cluster, §5 | scenarios: two crates on opposite sides of a 205 km frame both sleep within 2 s and hold to 0.1 mm; a body flown from one to the other merges and splits without a velocity change or a woken sleeper |
+| M2b | Claims: each cluster in its own region of simulation space, and answers by position without a current cluster (D12) | scenarios: members of different clusters stay `ClusterReach` apart through merges, splits and growth; a member's position converts and finds its scene outside a callback; a frame with one cluster is unchanged |
 | M3 | `Near`, `Offset`, the ambiguity warning, the analyzer, user docs (`guides/physics-frames.mdx`) | analyzer tests; docs build |
 | M4 | The game adopts it; scale check | the game's two-player precision test repeated; 200 scattered bots on one worker within tick budget |
 | M5 | Clusters for a scope's own space | a scenario: two bodies 10^9 m apart in one scope on one worker |
