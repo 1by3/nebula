@@ -3,7 +3,7 @@
 Status: **design, not built**. Decisions made without asking are marked **D#**. Builds on `docs/container-tree.md`
 (D11, D17, D19, D22, D24, D25) and reverses the last sentence of `docs/scope-frames.md` "Within-scope precision"
 ("the answer to it is more workers, not more frames"). The measured problem is in §0; the Unity facts the design
-rests on are in §9 and come from a spike (`Tests/PlayMode/FrameClusterSpikeTests.cs`, not kept).
+rests on are in §9 and come from a spike (NEB-503; a throwaway PlayMode test, not kept in the package).
 
 ## 0. Problem
 
@@ -135,9 +135,9 @@ farther than `OriginShiftThreshold` across:
 1. Hash every member's frame-local position to its cell. Label connected groups (for merging: touching cells; for
    keeping a cluster whole: within two cells).
 2. Map groups to clusters. A group that holds members of one cluster is that cluster. A group that holds members of
-   several is a **merge**: the cluster with the most rigidbodies stays, the others' members move into it. A cluster
-   whose members fall into several groups is a **split**: the group with the most rigidbodies stays, each other
-   group moves to a new cluster.
+   several is a **merge**: the cluster with the most collider GameObjects stays, the others' members move into it
+   (D11). A cluster whose members fall into several groups is a **split**: the group with the most stays, each
+   other group moves to a new cluster.
 3. Move members (below), release clusters left empty (their scenes go back to the pool, D13; `PoolSize` rises to 32).
 4. For each cluster, `NextOrigin` about its bounds centre; shift it if told to.
 
@@ -163,6 +163,17 @@ else a new cluster. The next pass tidies up.
 7. `EndRebase`, `ContainerRegistry.RefreshCaches`, raise `PhysicsFrame.ClusterChanged`.
 
 To a behaviour, changing cluster looks like an origin shift.
+
+Steps 1 and 5 are not a precaution. Unity wakes every body it moves to another scene, and a stack of three boxes
+moved without the `Sleep()` slid 8.7 mm before it slept again; with it, nothing moved at all (§9). The pass's place in
+the tick is not a precaution either: a `MovePosition` queued before a scene move is dropped.
+
+**D10 Unity reports a moved body's contacts again.** No `OnCollisionExit` or `OnTriggerExit` fires for the move, but
+on the first step in the new scene every moved body gets `OnCollisionEnter` and `OnTriggerEnter` for what it was
+already touching. Nebula cannot stop Unity raising them. `NetworkIdentity.ChangedClusterAtTick` holds the tick of an
+entity's last cluster change, and `PhysicsFrames.IsReentry(Component)` is true during the step that follows one, so
+a handler that must act once per real entry (a damage zone, a pickup) can ignore the repeat. The analyzer (D9) flags
+an `OnTriggerEnter` or `OnCollisionEnter` in worker code that does not check it.
 
 ## 4. Positions and the game
 
@@ -252,11 +263,25 @@ Each of these reads one origin, root or scene per frame today and becomes per cl
 
 ## 6. Costs
 
-- **Per tick:** one `PhysicsScene.Simulate` per cluster. §9 has the measured cost per extra scene.
+- **Per tick:** one `PhysicsScene.Simulate` per cluster, 30 to 65 µs for each cluster that holds a rigidbody,
+  whatever is in it, and nothing measurable for one that holds only static colliders (§9). The worst case is every
+  player alone: 200 clusters cost 6 to 13 ms a tick. That is the price a frame per ship already pays today, one
+  scene each. Players in towns and crews cost one cluster per group.
 - **The pass:** one hash insert per member every 8 ticks. A planet with 200 players has about 5,000 chunk members.
-- **A merge or a split:** moving the smaller side's members between scenes. §9 has the measured cost per chunk. It
-  happens when two groups come within reach of each other or part, not per tick.
+- **A merge or a split:** moving one side's members between scenes, about 3 µs for each GameObject with a collider
+  under them; a mesh collider is not cooked again. A chunk with a ground mesh, 100 box colliders and 10 bodies moves
+  in 0.44 ms, so a ship arriving at a town with 50 chunks around it costs the worker about 20 ms once. It happens
+  when two groups come within reach of each other or part, not per tick. **D11 The side with fewer collider
+  GameObjects moves**, counted when the pass decides: that count, not the number of bodies, is what a move costs.
+  If a game's chunks are heavy enough for this to show (thousands of colliders each), the next step is to move the
+  static chunks that no body is within reach of over several ticks before the rest; not built until measured in a
+  game (M4).
 - **`Physics.SyncTransforms`** is process-wide and already called several times a tick. Clusters add none.
+- **Scenes** are cheap to make and to unload (0.1 ms and under 0.1 ms each); 1,000 at once raise nothing.
+
+Not done, and worth knowing: a cluster whose bodies all sleep could skip its step. Unity gives no cheap way to know
+that nothing in the scene needs one (a collider moved by a transform write wakes what it touches only on a step), so
+every cluster with a body steps every tick.
 
 ## 7. What is not solved here
 
@@ -273,7 +298,7 @@ Each of these reads one origin, root or scene per frame today and becomes per cl
 
 | | What | Proven by |
 |---|---|---|
-| M0 | Spike: Unity's cost and behaviour for many physics scenes and for moving bodies between them | §9 filled in |
+| M0 | Spike: Unity's cost and behaviour for many physics scenes and for moving bodies between them (done) | §9 |
 | M1 | Members carry the origin (D1) on the worker, one cluster; `LocalOf`, `Attach`, the precise conversions | a conformance scenario: a body in a chunk 200 km out steps under 0.1 mm; every existing scenario passes |
 | M2 | Several clusters: the pass, merge, split, moving members, the current cluster, §5 | scenarios: two crates on opposite sides of a 205 km frame both sleep within 2 s and hold to 0.1 mm; a body flown from one to the other merges and splits without a velocity change or a woken sleeper |
 | M3 | `Near`, `Offset`, the ambiguity warning, the analyzer, user docs (`guides/physics-frames.mdx`) | analyzer tests; docs build |
@@ -283,4 +308,52 @@ Each of these reads one origin, root or scene per frame today and becomes per cl
 
 ## 9. Unity facts (from the spike)
 
-To be filled in by M0.
+Unity 6000.6.0f1, PlayMode, batch mode, `Physics.simulationMode = Script`, dt 1/30 s, three runs within 5% of each
+other on a machine with other Editors open (treat absolute times as ±10%). NEB-503.
+
+**Stepping many scenes.** Each scene: a 65 x 65 non-convex mesh ground, five sleeping boxes, one awake.
+
+| Scenes | `Simulate` over all, median / p95 | Per scene |
+|---|---|---|
+| 1 | 0.05 / 0.13 ms | 47 µs |
+| 25 | 1.2 / 1.8 ms | 49 µs |
+| 100 | 6.3 / 7.7 ms | 63 µs |
+| 200 | 13.0 / 14.6 ms | 65 µs |
+| 1 scene holding 100 times that content | 0.15 / 0.34 ms | |
+
+- The cost is per scene, not per body: about 30 µs for any scene with one rigidbody in it, asleep or awake; 0.3 µs
+  for a scene that is empty or holds only static colliders.
+- `Physics.SyncTransforms` after the loop: under 1 µs at every count.
+- `CreateScene`: 0.1 ms. Unload: under 0.1 ms each in a batch, over one to three frames. 1,000 empty scenes: created
+  in 97 ms, about 36 KB each, no warning, stepped in 0.5 ms a tick, unloaded in 8 ms.
+
+**Moving a body to another physics scene** (`MoveGameObjectToScene` on its root, the root's position changed in the
+same step, then `SyncTransforms`):
+
+| Case | Result |
+|---|---|
+| A body in free fall, velocity (3, 0, 4), spin (0, 2, 0) | Both velocities are exactly what they were, and stay equal to an unmoved control's for 20 ticks. Moved by 0 m it follows the control to 0.0000 mm; moved by 3,000 m it is 2 mm off after 20 ticks, which is the float spacing 3 km out. |
+| A sleeping box | Awake after the move. Asleep again within 60 ticks, 0.11 mm from where it was. |
+| A sleeping box, `Sleep()` called after the move | Stays asleep. 0.0000 mm. |
+| A sleeping stack of three | All awake; the stack moves 8.7 mm and turns 0.26 degrees before it sleeps again. |
+| A sleeping stack of three, `Sleep()` after the move | Stays asleep. 0.0000 mm. |
+| A kinematic body with a `MovePosition` queued before the move | The queued move is dropped. |
+| A body resting on the ground | Has its contacts on the first step in the new scene: it does not sink or bounce (0.005 mm). |
+| `OnCollisionExit`, `OnTriggerExit` | Not raised by the move. |
+| `OnCollisionEnter`, `OnTriggerEnter` | Raised again on the first step after the move, for everything the body already touched. |
+
+**Cost of moving content.** 50 chunks moved in one batch with one `SyncTransforms` at the end:
+
+| Chunk | To build | To move |
+|---|---|---|
+| Mesh ground, 100 box colliders on child objects, 10 sleeping bodies | 3.1 ms | 0.44 ms |
+| Mesh ground only | 1.8 ms | 0.013 ms |
+| 100 box colliders only | 0.9 ms | 0.39 ms |
+
+The mesh is not cooked again. The cost is about 3 µs for each GameObject that carries a collider. The first step
+in the destination scene after 50 full chunks arrive costs 2.4 ms.
+
+**The transform floor.** A leaf under a parent whose `localPosition` is about 200 km reads back in steps of
+15.6 mm, in `position` and in `localPosition`, even when its world position is 500 m from Unity's origin and
+whether the 200 km is cancelled by a root at -200 km or not. With the parent's `localPosition` at a few hundred
+metres the leaf steps by 0.03 mm. This is D1's reason.
