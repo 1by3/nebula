@@ -178,7 +178,7 @@ public Vector3 LocalToSimulation(Vector3 local);
 public Vector3 LocalToSimulation(Double3 local);
 ```
 
-A frame-local position (container-local) where it sits in simulation space right now.
+A frame-local position (container-local) where it sits in simulation space right now. Inside a worker's callback for an entity, in the simulation space of that entity's cluster ([`PhysicsFrames.Current`](/docs/reference/containers/physics-frames#current)). Outside one, in the space of the cluster that has a cell within half of [`ClusterReach`](#clusterreach) of the point; for a point near no cluster, a worker reserves a place for it (an empty cluster, released after a few passes if nothing comes), so whatever is then put at the returned position stands at `local` (`docs/frame-clusters.md` D12).
 
 ### SimulationToLocal [#simulationtolocal]
 
@@ -186,7 +186,7 @@ A frame-local position (container-local) where it sits in simulation space right
 public Vector3 SimulationToLocal(Vector3 position);
 ```
 
-A simulation-space position inside this frame as a frame-local (container-local) one.
+A simulation-space position inside this frame as a frame-local (container-local) one. Inside a worker's callback for an entity, read in the space of that entity's cluster; outside one, in the space of the cluster whose claim holds the position ([`ClusterAtSimulation`](#clusteratsimulation)).
 
 ### SimulationToLocalPrecise [#simulationtolocalprecise]
 
@@ -195,6 +195,30 @@ public Double3 SimulationToLocalPrecise(Vector3 position);
 ```
 
 [`SimulationToLocal`](#simulationtolocal) in double: a simulation-space position inside this frame as an exact frame-local one, wherever in the frame it is.
+
+### ClusterAtSimulation [#clusteratsimulation]
+
+```csharp
+public FrameCluster ClusterAtSimulation(Vector3 position);
+```
+
+The cluster a simulation-space position of this frame belongs to. On a worker, each cluster of a frame takes its own region of simulation space (its claim, `docs/frame-clusters.md` D12), so a position names one cluster: the one whose claim holds it, or for a position in no claim, the nearest claim's (a development build warns once per call site). Inside a callback for an entity, the position is in that entity's cluster's space, and the answer is that cluster. With one cluster, it.
+
+| Parameter | Description |
+| --- | --- |
+| `position` | A position in simulation space, such as a `transform.position` of something in the frame. |
+
+### PhysicsSceneAt [#physicssceneat]
+
+```csharp
+public PhysicsScene PhysicsSceneAt(Vector3 position);
+```
+
+The physics scene that simulates `position` ([`ClusterAtSimulation`](#clusteratsimulation)): where a ray cast or overlap test from that position belongs.
+
+| Parameter | Description |
+| --- | --- |
+| `position` | A position in simulation space, such as a `transform.position` of something in the frame. |
 
 ### LocalOf [#localof]
 

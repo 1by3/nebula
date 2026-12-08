@@ -193,8 +193,8 @@ that exist today answer for the current cluster:
 | Member today | With clusters |
 |---|---|
 | `frame.Root`, `Scene`, `PhysicsScene`, `Origin` | the current cluster's |
-| `frame.LocalToSimulation(v)`, `SimulationToLocal(v)` | about the current cluster's origin |
-| `PhysicsFrames.Convert`, `ConvertVelocity`, `ToScope`, `FromScope` | through the current cluster |
+| `frame.LocalToSimulation(v)`, `SimulationToLocal(v)` | about the current cluster's origin; with none, by position (D12) |
+| `PhysicsFrames.Convert`, `ConvertVelocity`, `ToScope`, `FromScope` | through the current cluster; with none, by position (D12) |
 | `NetworkIdentity.PhysicsScene` | unchanged: it reads the entity's own scene |
 
 So a behaviour that works on its own entity and what is near it, which is nearly all game simulation code, is
@@ -233,15 +233,17 @@ intersect. Clusters keep their own physics scenes; only where each sits changes.
   the entity has the right direction and distance. What is wrong there, as before, is the raw `transform.position`
   of a member of another cluster: D9's lint flags it, and `LocalOf` and `Offset` are the answer. A manager that
   steers one entity towards a far point does it inside `Near(entity)`.
-- **A frame that never has a second cluster is as it was.** The first cluster's claim is centred on Unity's origin.
+- **A frame that never has a second cluster is as it was.** It takes no claim at all. When a second cluster appears,
+  the first claims the place where it already is if that is about as near Unity's origin as the nearest free place
+  (its origin followed its members, so it usually is), else the nearest free place (§8c).
 - **A claim that would meet another moves one of them.** When a cluster grows that far, the one with fewer collider
   GameObjects (D11) takes a new claim. For its members that is an origin shift (`OnOriginShifted`), and sleepers stay
   asleep. A freed claim is reused; no cluster moves to close a gap.
 
 The price is precision. A cluster's float step is that of where its claim sits, not of Unity's origin: 0.5 mm from
-4 to 8 km, 1 mm to 16 km, 2 mm to 32 km. Claims of one-cell clusters are two reaches apart, so at a reach of 2,048 m
-about 250 clusters fit within 16 km, and at 3,072 m about 80 within 16 km and 600 within 32 km (estimates; §8c has
-the measured layout). Against that, a planet's single origin today gives 8 to 16 mm at 205 km.
+4 to 8 km, 1 mm to 16 km, 2 mm to 32 km. A one-cell cluster's claim is two lattice cells a side, so as measured
+(§8c) 80 one-cell clusters reach 13.4 km at a reach of 2,048 m (1 mm) and 20.1 km at 3,072 m (2 mm), and 216 reach
+18.7 km and 28.0 km (2 mm). Against that, a planet's single origin today gives 8 to 16 mm at 205 km.
 
 **D8 Positions that leave a cluster go in double, frame-local.** New, and the same on worker and client:
 
@@ -450,13 +452,97 @@ for large containers above.
   where it is), not by parenting under `frame.Root` and writing a position.
 - Read a body's `PhysicsScene` from its own scene, or refresh a cached one in `NetworkBehaviour.OnPhysicsSceneChanged`.
 - Ignore `OnTriggerEnter` and `OnCollisionEnter` while `PhysicsFrames.IsReentry` is true.
-- Outside an entity's callbacks, convert through the cluster of the thing converted (`ClusterOf`): writing
-  `transform.position = frame.LocalToSimulation(p)` for an object in another cluster than the primary one puts it in
-  the wrong place. Several of Nebula's own tests did this and were changed.
+- Outside an entity's callbacks, where no position says which cluster is meant, convert through the cluster of the
+  thing converted (`ClusterOf`). Since M2b (§8c) a conversion that carries a position answers by that position by
+  itself; what still needs a cluster is moving a member that stays in a cluster other than the one owning the target
+  point.
 - `RuntimeGrid`'s host offset and `Shifted` answer for the current cluster.
 
 A behaviour that works only on its own entity and things near it needs no change: Nebula sets the current cluster
 around every callback it makes for an entity on a worker.
+
+## 8c. As built (M2b, NEB-510)
+
+D12 is built on the worker (`PhysicsFrames.Claims.cs`). A client keeps one cluster and no claims. What differs from
+D12 as written, and why:
+
+- **The lattice is `ClusterReach` cells, and a claim is the cluster's cells plus half a cell each side, rounded out to
+  the lattice.** A one-cell cluster's claim is two lattice cells a side (4,096 m at the default reach). A member's
+  cell corner sits half a cell in from its claim's corner (`MemberOrigin`, which is also the cluster's `Origin`: the
+  frame-local point at Unity's origin in the cluster's scene). No separate claim centre is kept: `Origin` keeps its
+  meaning, and a cluster away from the middle simply has an `Origin` farther from its members.
+- **With several clusters, the origin no longer follows; the claim does.** A cluster's mapping stays fixed while its
+  cells stay inside its claim, so the origin step between passes costs nothing for a frame of several clusters. When a
+  cluster's cells leave its claim, the pass (or the placement, between passes) lays it out again, in this order: a
+  cluster whose cells still fit its claim moves within it (a lone ship crossing a cell: an origin shift, as the
+  frame's origin following was); a cluster that grew takes the grown box where it is when that room is free (no
+  move); when it is not, the cluster with fewer collider GameObjects (D11) takes a new claim, the free place nearest
+  Unity's origin: this one, or every cluster in the way. Claims shrink to their cells at every pass that changed
+  them. A frame back to one cluster drops its claims, and its origin follows again.
+- **The first claim is where the first cluster already is**, when that is about as near Unity's origin as the nearest
+  free place (its origin followed its members, so it usually is); else the cluster moves to the nearest free place.
+  So it is not exactly centred on Unity's origin, only near it. A frame of one cluster never has a claim: it is bit
+  for bit as in M2.
+- **An empty cluster holds no claim**, so an empty cluster 0 never keeps the best place. A new cluster made in the
+  pass takes its claim before its members move in, so they move once.
+- **Fill outward by distance:** places on the lattice sorted by the distance of their centre from Unity's origin (16
+  lattice cells out, then past the last claim along x with a warning).
+- **Answers by position**, with no current cluster: `SimulationToLocal`, `SimulationToLocalPrecise`,
+  `ClusterAtSimulation` and `PhysicsSceneAt` go through the claim that holds the position (one dictionary lookup on the
+  lattice cell, no allocation), or for a position in no claim the nearest claim's cluster, with a warning once per
+  call site in development builds. `LocalToSimulation` goes through the cluster with a cell within half a reach of
+  the point, else reserves a place: an empty cluster that owns the point's cell and holds a claim for it, released
+  after 4 passes (32 ticks) if nothing comes. Inside an entity's callback all of these go through the current cluster,
+  as in M2; `ClusterAtSimulation` and `PhysicsSceneAt` then answer the current cluster too (the position is in its
+  space).
+- **Nebula's own position-carrying reads follow the same rule:** `PhysicsFrames.Convert`, `ToScope`, `FromScope` and
+  `ConvertVelocity` through each frame on the way, the runtime-container broad phase (`ContainerRegistry` `InRoot`),
+  and a hosted `RuntimeGrid`'s `CoordOf` and `CenterOf`. The frame-local to simulation direction of these never
+  reserves a place: a point near no cluster goes through the primary. `NetworkIdentity.PlaceInFrame` finds the box
+  for the point inside the cluster that owns it.
+- **`PhysicsFrames.ShiftOrigin(frame, origin)`** with several clusters still shifts the primary cluster, then puts it
+  back inside its claim if the shift took it out.
+
+Measured (`ConformanceFrameClaimsTests`, scenario 83): through a run with a merge, two splits and a cluster that
+grew into another's claim and took a new one (191 passes), members and entities of different clusters were never
+closer than 3,120 m in simulation space at a reach of 2,048 m, by their raw `transform.position`, and every member
+stood inside its claim. A frame of one cluster gave the same 5,506 poses and conversions bit for bit over 400 ticks of
+origin following, with claims on and off. Outside a callback, for crates in 4 clusters,
+`SimulationToLocalPrecise(transform.position)` was their frame position to 0.000 mm, `PhysicsSceneAt` their scene,
+and a ray down through it hit their ground. Inside a callback, a point 20 km away where another cluster sits
+converted with 0.0000 % error and back. A crate spawned at `LocalToSimulation(p)` for a `p` 30 km from both clusters
+stood at `p` to 0.000 mm in a cluster of its own; so did an object under `ContentRootAt` and one `Attach`ed beside
+it; an unused reservation was gone after 6 passes. A re-claim (a light cluster growing into a heavy one's claim)
+moved its members 8.7 km in simulation space, reported once by `OnOriginShifted` with that delta, with the sleeper
+still asleep, velocities kept and frame positions kept to 0.0000 mm.
+
+The layout of one-cell clusters (measured; the farthest corner of the farthest claim from Unity's origin, and the
+float step there):
+
+| Clusters | Reach 2,048 m | Reach 3,072 m |
+|---|---|---|
+| 27 | 10.6 km, 0.98 mm | 16.0 km, 0.98 mm |
+| 80 | 13.4 km, 0.98 mm | 20.1 km, 1.95 mm |
+| 216 | 18.7 km, 1.95 mm | 28.0 km, 1.95 mm |
+
+Cost, over 5,000 members in 198 clusters (`ThePassOverFiveThousandMembersIsCheap`): an unchanged pass 0.73 ms and 0
+bytes allocated (M2: 0.72 ms, 0 bytes); a pass where 1 % changed cell 3.96 ms (M2: 3.8 ms); the origin step 0.003 ms
+a tick, against M2's 0.23 ms, since a frame of several clusters no longer follows; the first pass, which claims all
+198 places, 29.8 ms. The lookup by position is one dictionary read on the lattice cell.
+
+**What a game must change for M2b**, on top of M2's list:
+
+- Outside a callback, a position read from a member's `transform.position` converts and finds its scene by itself:
+  `frame.SimulationToLocal(t.position)`, `frame.PhysicsSceneAt(t.position)`. Name a cluster (`ClusterOf`, or
+  `PhysicsFrames.Near` once M3 has it) only where no position is involved.
+- Writing `transform.position = frame.LocalToSimulation(p)` outside a callback is right for something being put at
+  `p` (it lands in the cluster that owns `p`), but not for moving a member that stays in another cluster: move that
+  one inside its entity's callback, or with `Attach` / `PlaceInFrame`. Several of Nebula's tests did this and were
+  changed.
+- `frame.Origin` of a frame of several clusters is the primary cluster's mapping, not where its members are; game code
+  that computed `frameLocal - frame.Origin` by hand uses `LocalToSimulation`.
+- Precision: a cluster's float step is that of its claim, about 1 mm at 10 to 16 km, 2 mm to 32 km. A test that
+  checked a position to 0.01 mm near the frame's centre sees a few hundredths of a millimetre.
 
 ## 9. Unity facts (from the spike)
 
