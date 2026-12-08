@@ -187,8 +187,9 @@ namespace Nebula.Tests
             TestContext.WriteLine($"clusters {Frame.Clusters.Count}; near crate {nearOff:0.0} m from its cluster's origin {nearCluster.Origin}, far crate {farOff:0.0} m from {farCluster.Origin}; " +
                                   $"asleep at tick near {asleepAt[0]} far {asleepAt[1]}; moved over 5 s: near {worst[0] * 1000:0.0000} mm, far {worst[1] * 1000:0.0000} mm");
             Assert.AreNotSame(nearCluster, farCluster, "each side is a cluster of its own");
-            Assert.That(nearOff, Is.LessThan(2 * Reach), "the near crate is simulated near its cluster's origin");
-            Assert.That(farOff, Is.LessThan(2 * Reach), "the far crate is simulated near its cluster's origin");
+            // Each in its cluster's claim near Unity's origin (docs/frame-clusters.md D12): two one-cell claims side by side.
+            Assert.That(nearOff, Is.LessThan(4 * Reach), "the near crate is simulated near Unity's origin");
+            Assert.That(farOff, Is.LessThan(4 * Reach), "the far crate is simulated near Unity's origin");
             Assert.That(asleepAt[0], Is.GreaterThanOrEqualTo(0), "the near crate sleeps within 2 s");
             Assert.That(asleepAt[1], Is.GreaterThanOrEqualTo(0), "the far crate sleeps within 2 s");
             Assert.That(worst[0], Is.LessThan(Tolerance), "the near crate holds to 0.1 mm");
@@ -212,7 +213,7 @@ namespace Nebula.Tests
             Assert.AreNotSame(crowdCluster, loneCluster, "the lone body is in a cluster of its own");
             foreach (var e in crowd) Assert.AreSame(crowdCluster, Frame.ClusterOf(e), $"{e} is in the crowd's cluster");
             Assert.AreEqual(2, Frame.Clusters.Count, "two clusters");
-            Assert.That(Distance(lone.FramePosition, loneCluster.Origin), Is.LessThan(2 * Reach), "the lone body is simulated near its own origin");
+            Assert.That(Distance(lone.FramePosition, loneCluster.Origin), Is.LessThan(4 * Reach), "the lone body is simulated near Unity's origin, in its claim (D12)");
             Assert.AreEqual(loneCluster.Scene, lone.gameObject.scene, "in its cluster's scene");
             Assert.AreNotEqual(crowdCluster.Scene, loneCluster.Scene, "which is not the crowd's");
         }
@@ -373,7 +374,7 @@ namespace Nebula.Tests
             var farCluster = Frame.ClusterOf(far);
             Assert.AreNotSame(home, farCluster, "a chunk far from every cluster starts its own");
             Assert.AreEqual(2, Frame.Clusters.Count);
-            Assert.That(far.transform.localPosition.magnitude, Is.LessThan((float)Reach), "about an origin near it");
+            Assert.That(far.transform.localPosition.magnitude, Is.LessThan(4f * Reach), "near Unity's origin, in a claim beside the first cluster's (D12)");
             Assert.AreEqual(farCluster.Scene, far.gameObject.scene, "in its own scene");
             var beside = AddChunk(8232, new Vector3(ChunkWidth, 204_800f, 0f));
             Assert.AreSame(home, Frame.ClusterOf(beside), "a chunk beside an existing cluster's chunk joins it");
@@ -684,7 +685,8 @@ namespace Nebula.Tests
             TestContext.WriteLine($"{changes} cluster changes; the ship's frame velocity was at most {worst:0.0000} m/s off its {speed} m/s");
             Assert.That(changes, Is.GreaterThanOrEqualTo(1), "the ship joined the town's cluster");
             Assert.AreSame(Frame.ClusterOf(town), Frame.ClusterOf(ship), "and is in it at the end");
-            Assert.That(worst, Is.LessThan(0.01), "its frame's velocity never spiked");
+            // A spike would be a shift read as motion (km/s); what is left is the float step where the ship's claim sits (D12).
+            Assert.That(worst, Is.LessThan(0.05), "its frame's velocity never spiked");
         }
     }
 }

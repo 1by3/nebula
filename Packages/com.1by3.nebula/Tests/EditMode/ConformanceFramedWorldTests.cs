@@ -209,8 +209,20 @@ namespace Nebula.Tests
             var localBefore = crate.LocalPosition;
 
             W1.Tick(1);
-            Assert.AreNotEqual(Vector3.zero, frame.Origin, "the origin moved to the crate");
-            Assert.That(crate.transform.position.magnitude, Is.LessThan(PhysicsFrames.OriginShiftThreshold), "simulated near Unity's origin");
+            if (frame.Clusters.Count == 1)
+            {
+                Assert.AreNotEqual(Vector3.zero, frame.Origin, "the origin moved to the crate");
+                Assert.That(crate.transform.position.magnitude, Is.LessThan(PhysicsFrames.OriginShiftThreshold), "simulated near Unity's origin");
+            }
+            else
+            {
+                // Several clusters (the far-body variant): the crate's cluster stays in its claim (docs/frame-clusters.md D12).
+                var cluster = frame.ClusterOf(crate);
+                var p = crate.transform.position;
+                var lo = (Vector3)cluster.ClaimLo * (float)frame.ClaimUnit;
+                var hi = (Vector3)(cluster.ClaimLo + cluster.ClaimSize) * (float)frame.ClaimUnit;
+                Assert.IsTrue(cluster.HasClaim && p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z, $"simulated in its cluster's claim {lo}..{hi}: {p}");
+            }
             Assert.AreEqual(localBefore, crate.LocalPosition, "container-local coordinates, and so the wire, did not change");
             Assert.That(Vector3.Distance(local, frame.SimulationToLocal(crate.transform.position)), Is.LessThan(1e-2f));
             WorkerInterestRegion(crate, out ulong keyAfter, out _);
@@ -250,7 +262,8 @@ namespace Nebula.Tests
                 crew = NetworkPrefabs.Instantiate(_cratePrefab, new Vector3(0f, 1f, 6f), Quaternion.identity, hull.ContentRoot);
                 W1.Instance.SpawnServerDriven(crew, hull);
             });
-            crew.transform.position = hull.Frame.LocalToSimulation(new Vector3(0f, 1f, 6f));
+            // Outside a callback: in the simulation space of the crew member's own cluster (docs/frame-clusters.md D12).
+            using (PhysicsFrames.Enter(crew)) crew.transform.position = hull.Frame.LocalToSimulation(new Vector3(0f, 1f, 6f));
             float dt = NetworkTime.TickInterval;
             var velocity = new Vector3(1000f, 0f, 0f); // 1 km/s
 
@@ -259,7 +272,7 @@ namespace Nebula.Tests
             for (float z = 6f; z >= -6f; z -= 1f, tick++)
             {
                 ship.transform.position += velocity * dt;
-                crew.transform.position = hull.Frame.LocalToSimulation(new Vector3(0f, 1f, z));
+                using (PhysicsFrames.Enter(crew)) crew.transform.position = hull.Frame.LocalToSimulation(new Vector3(0f, 1f, z));
                 W1.Tick(tick);
                 if (!crew.HasAuthority) break;
             }
@@ -280,7 +293,7 @@ namespace Nebula.Tests
             Assert.That(Vector3.Distance(frameLocal, hull.Frame.SimulationToLocal(theirs.transform.position)), Is.LessThan(1e-3f));
 
             // Through the side wall: vetoed, it stays aboard. w2 is not the pose owner, so it asks w1 first.
-            theirs.transform.position = hull.Frame.LocalToSimulation(new Vector3(6f, 1f, -6f));
+            using (PhysicsFrames.Enter(theirs)) theirs.transform.position = hull.Frame.LocalToSimulation(new Vector3(6f, 1f, -6f));
             W2.Tick(tick++);
             _mesh.Pump();
             var mine = W1.Find(crew.NetId);
@@ -291,7 +304,7 @@ namespace Nebula.Tests
 
             // Out through the airlock at the stern: allowed, and exact at this tick's pose.
             ship.transform.position += velocity * dt;
-            mine.transform.position = hull.Frame.LocalToSimulation(new Vector3(0f, 1f, -10.6f));
+            using (PhysicsFrames.Enter(mine)) mine.transform.position = hull.Frame.LocalToSimulation(new Vector3(0f, 1f, -10.6f));
             var expected = ship.transform.TransformPoint(new Vector3(0f, 1f, -10.6f));
             W1.Tick(tick++);
             if (!mine.HasAuthority) { _mesh.Pump(); mine = W1.Find(crew.NetId); W1.Tick(tick++); }

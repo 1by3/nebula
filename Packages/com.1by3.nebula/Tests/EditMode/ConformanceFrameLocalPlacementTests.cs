@@ -271,8 +271,11 @@ namespace Nebula.Tests
             Assert.AreSame(planet.Carried, pawn.Container, "no chunk holds the point: the planet's own box does");
             double error = Distance(near, pawn.LocalPosition);
             TestContext.WriteLine($"directly in the frame: error {error:E3} m");
-            Assert.Less(error, 1e-5, "frame-local, to the float near the frame's origin");
-            Assert.Less(Distance(near, OnTheWire(pawn).LocalPosition), 1e-5, "and on the wire");
+            // To the float step where it is simulated: its cluster's claim (docs/frame-clusters.md D12), a few kilometres out.
+            float at = pawn.transform.position.magnitude;
+            double step = Math.Max(1e-5, Math.Pow(2.0, Math.Floor(Math.Log(Math.Max(at, 1f), 2.0)) - 23.0));
+            Assert.Less(error, step, "frame-local, to the float step where it is simulated");
+            Assert.Less(Distance(near, OnTheWire(pawn).LocalPosition), step, "and on the wire");
         }
 
         [Test]
