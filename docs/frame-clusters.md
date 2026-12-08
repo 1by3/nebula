@@ -1,0 +1,286 @@
+# Frame clusters: one worker simulates far-apart places in a frame precisely
+
+Status: **design, not built**. Decisions made without asking are marked **D#**. Builds on `docs/container-tree.md`
+(D11, D17, D19, D22, D24, D25) and reverses the last sentence of `docs/scope-frames.md` "Within-scope precision"
+("the answer to it is more workers, not more frames"). The measured problem is in §0; the Unity facts the design
+rests on are in §9 and come from a spike (`Tests/PlayMode/FrameClusterSpikeTests.cs`, not kept).
+
+## 0. Problem
+
+A worker simulates each physics frame (container-tree §3) in one Unity physics scene about one floating origin (D19).
+`PhysicsFrames.AutoShift` moves that origin to the mean of every entity the worker simulates in the frame. That is
+right while everything the worker simulates in the frame is in one place. It is wrong as soon as it is not, because
+PhysX holds positions in 32-bit floats and one scene has one coordinate system.
+
+Measured in a game with a 204.8 km radius planet, one worker, two players (the game's issue HVR-2242):
+
+| Situation | Far player's distance from the origin | Float spacing there |
+|---|---|---|
+| Together in a town | 1.2 km | 0.06 mm |
+| 10 km apart | 10.8 km | 1 mm |
+| 100 km apart | 90 km | 7.8 mm |
+| Opposite sides of the planet | 374 km | 31 mm |
+| One player alone at the pole | 139 km | 7.8 mm |
+
+- The mean is taken over every authoritative entity, so 60 town characters hold the origin at the town and a lone
+  player far away gets no precision at all.
+- A crate at rest on the far side moved 73 mm peak to peak and never slept.
+- A second effect is there even with everyone together: a hosted chunk container's `localPosition` is its
+  frame-local centre (about 200 km on a planet), and Unity composes a child's position from the leaf up, so
+  `transform.position` and `transform.localPosition` of anything standing in a chunk step by 8 to 16 mm on the
+  worker. D25 describes the same effect on a client and fixes it only while cameras draw.
+
+The alternative, a worker for each place people gather, is what the cost model cannot afford: worker count would
+follow where players stand instead of how many there are. **How far apart the players of one worker are must never
+force worker count.** A game leases every chunk of a planet to one worker on purpose (an affinity group), so this is
+the normal case, not a corner.
+
+## 1. What a cluster is
+
+A frame on a worker is simulated in one or more **clusters**. A cluster is a group of things that are near each
+other, with:
+
+- its own Unity scene, created with `LocalPhysicsMode.Physics3D`, and so its own `PhysicsScene`;
+- its own **origin**: the frame-local point (a `Double3`) that sits at Unity's origin in that scene;
+- its own **root**: a scene root at the identity pose, which the cluster's members hang under.
+
+A **member** is a direct child of a cluster's root: a hosted chunk container, a fixed child container, an entity
+standing directly in the frame, the frame's content (D12), or something the game put there. Whatever hangs under a
+member (the entities in a chunk, a chunk's content) goes where the member goes.
+
+A member's frame-local position is `cluster.Origin + member.localPosition`, added in double.
+
+```
+Frame pivot: planet            (identity on a worker)
+  scene "Nebula frame 7"   cluster 0, origin (12288, 204800, -3072)
+    Frame: planet [0]          root, identity
+      chunk (3, 9)             localPosition = centre - origin   (a few hundred metres)
+        content, entities
+      ship                     an entity directly in the frame
+  scene "Nebula frame 12"  cluster 1, origin (-9216, -204800, 1024)
+    Frame: planet [1]
+      chunk (-7, 2) ...
+```
+
+A frame that is small (a ship, a station, a building interior) has one cluster with origin zero for its whole life,
+and nothing about it changes: `Root`, `Scene`, `PhysicsScene` and every child's `localPosition` are what they are
+today.
+
+**D1 Members carry the origin; the root stays at the identity.** Today the root sits at `-Origin` and every child
+keeps its frame-local `localPosition`. That is what makes the 8 to 16 mm floor: a leaf's position is composed as
+(leaf offset + 200 km) before the -200 km is met. With the root at the identity and each member at
+`centre - origin`, worked out in double, every number Unity composes is small. This is D25's draw-time trick made
+the worker's permanent pose. An origin shift re-poses each member instead of moving one root; shifts are rare (once
+per `OriginShiftStep` travelled) and the cost is the same `SyncTransforms` the root move already paid.
+
+**D2 The client is not changed in the first pass.** A client holds one frame at a time at its simulation pose, about
+one origin near its pawn, and has D25 for drawing. It keeps the root at `-Origin`. The helpers that read a member's
+frame-local position (§4) hide the difference. Moving the client to D1's pose is its own milestone (§8, M6): it would
+remove the draw-time child shift, which costs a client a re-pose of every child of the root twice a rendered frame.
+
+## 2. Which cluster a member is in
+
+**D3 The rule is distance, on a grid.** Each frame has a `ClusterReach` (default 2,048 m; a game sets it per frame).
+Frame-local space is cut into cubes of that size. A cell is occupied when a member's position is in it. Two occupied
+cells that touch (faces, edges or corners) are connected. **Each connected group of occupied cells is one cluster.**
+
+What that guarantees:
+
+- Two members closer than `ClusterReach` are always in the same cluster. Everything a body can touch, a ray can
+  reach or a sensor can see within that distance is in its physics scene, exactly as today.
+- A cluster's origin is the centre of its members' bounds, snapped to `OriginShiftStep` and moved by the existing
+  `NextOrigin` rule (not the mean: a crowd in one corner must not pull the origin away from a lone member in
+  another).
+- Members in different clusters are at least one empty cell apart.
+
+`ClusterReach` is the game's longest physical interaction: the longest ray it casts, the longest lag-compensated
+shot, the farthest thing a sensor sweeps for in the physics scene. A game with 6 km ship guns sets 8,192 m.
+Precision follows from it: a cluster of a few cells keeps everything within a few `ClusterReach` of its origin, so
+at the default the float spacing stays under 1 mm (0.5 mm within 8 km).
+
+**D4 Clusters merge early and split late.** The pass (§3) merges two clusters as soon as their cells connect, which
+is while their nearest members are still between one and two cells apart, so nothing is in contact across the gap
+when the merge happens. It splits a cluster only when two of its parts have at least two empty cells between them.
+The hysteresis keeps a ship circling a town at 3 km from merging and splitting every pass.
+
+**D5 A cluster may grow; it is never cut.** A chain of members closer than `ClusterReach` to each other (players
+strung along 40 km of road) is one cluster 40 km long, and its ends are simulated 20 km from its origin at 2 mm
+spacing. Precision degrades smoothly with a cluster's size, back towards today's behaviour in the worst case. The
+alternative, cutting the chain, puts a seam between two members that can touch each other, where a body would fall
+through the ground of the other side. A wrong millimetre is better than a missing collision.
+`PhysicsFrames.LargestClusterExtent` and a rate-limited warning past 16 km make the case visible.
+
+**D6 Members are counted whatever they are.** Chunks, ghosts of entities other workers simulate, server-driven
+characters and static content all occupy cells. A simpler rule (clusters around authoritative entities only, statics
+assigned to the nearest) would let a chunk sit in a scene none of its neighbours are in.
+
+**Rejected:**
+
+- **Fixed sectors, each a scene.** A town built across a sector boundary is cut in two for ever. Contact across the
+  boundary needs proxies of the other side's bodies, which are one-sided (portals D31), so every sector boundary on a
+  planet becomes a worker seam.
+- **A physics scene per chunk.** The same seam at every 256 m.
+- **More workers.** §0.
+- **Shifting one shared scene between places** each tick. Tried in the game and rejected: it cancelled queued
+  `MovePosition` calls and woke sleeping bodies.
+
+## 3. The cluster pass
+
+Runs on the worker where `AutoShift` runs today: after `PhysicsFrames.Simulate` and `UpdateStates`, before
+`RecordAuthoritativeState`. Nothing is queued in PhysX at that point, which is what makes moving bodies safe (§9).
+
+Every `ClusterPassTicks` (default 8) for each frame with more than one occupied cell group, or whose only cluster is
+farther than `OriginShiftThreshold` across:
+
+1. Hash every member's frame-local position to its cell. Label connected groups (for merging: touching cells; for
+   keeping a cluster whole: within two cells).
+2. Map groups to clusters. A group that holds members of one cluster is that cluster. A group that holds members of
+   several is a **merge**: the cluster with the most rigidbodies stays, the others' members move into it. A cluster
+   whose members fall into several groups is a **split**: the group with the most rigidbodies stays, each other
+   group moves to a new cluster.
+3. Move members (below), release clusters left empty (their scenes go back to the pool, D13; `PoolSize` rises to 32).
+4. For each cluster, `NextOrigin` about its bounds centre; shift it if told to.
+
+A frame whose members all fall in one cell group and near its origin skips steps 2 to 4. That is every small frame,
+every tick, for the price of a bounds check.
+
+Between passes, a new member (a chunk the allocator just created, an entity that just entered the frame, a
+`PlaceInFrame` to somewhere far) goes to the cluster that owns its cell, else a cluster that owns a touching cell,
+else a new cluster. The next pass tidies up.
+
+**Moving a member to another cluster** (one member, or every member of a merge or a split, as one batch):
+
+1. Record, for every `Rigidbody` under the members: linear and angular velocity, and whether it sleeps.
+2. `BeginRebase` (carriers among the members keep their motion samples, D14).
+3. For each member: unparent, `SceneManager.MoveGameObjectToScene`, parent under the new root,
+   `localPosition = (oldOrigin + localPosition) - newOrigin` in double.
+4. `Physics.SyncTransforms` once.
+5. Put back each body's velocities; `Sleep()` the ones that slept (handover already does this,
+   `NetworkRigidbody.ReadHandover`).
+6. For each entity under the members: shift its pose history and interpolation buffers by the delta, and call
+   `OnOriginShifted(delta)` on its behaviours, the hook a game already has for an origin shift. A behaviour that
+   caches a `PhysicsScene` also gets `OnPhysicsSceneChanged()` (new, empty by default).
+7. `EndRebase`, `ContainerRegistry.RefreshCaches`, raise `PhysicsFrame.ClusterChanged`.
+
+To a behaviour, changing cluster looks like an origin shift.
+
+## 4. Positions and the game
+
+Simulation space is now per cluster. The contract in container-tree D11 becomes: **`NetworkTick` runs in the
+simulation space of the entity's cluster.** A simulation-space `Vector3` means something only together with the
+cluster it was read in. Two entities in different clusters can have the same `transform.position`.
+
+What does not change, because none of it is in simulation space: the wire (container-local, D24), persistence, region
+keys, the gateway's absolute records, ghosts' poses, client prediction.
+
+**D7 Nebula names the current cluster; game code does not pass it around.** The worker sets
+`PhysicsFrames.Current` (a cluster per frame) around every callback it makes for an entity: `NetworkTick`,
+`RemoteTick`, an RPC's handler, `OnOriginShifted`, spawn and despawn, the crossing policy. The frame-wide members
+that exist today answer for the current cluster:
+
+| Member today | With clusters |
+|---|---|
+| `frame.Root`, `Scene`, `PhysicsScene`, `Origin` | the current cluster's |
+| `frame.LocalToSimulation(v)`, `SimulationToLocal(v)` | about the current cluster's origin |
+| `PhysicsFrames.Convert`, `ConvertVelocity`, `ToScope`, `FromScope` | through the current cluster |
+| `NetworkIdentity.PhysicsScene` | unchanged: it reads the entity's own scene |
+
+So a behaviour that works on its own entity and what is near it, which is nearly all game simulation code, is
+correct without a change. Code that runs outside an entity's callback (a manager on `NebulaWorker.Ticked`, a
+spawner) names what it works near:
+
+```csharp
+using (PhysicsFrames.Near(entity))            // or Near(frame, Double3 frameLocal)
+{
+    var scene = planet.Frame.PhysicsScene;    // the scene entity is in
+    var here = planet.Frame.LocalToSimulation(target);
+}
+```
+
+Outside any callback and any `Near`, a frame with several clusters answers for its cluster with the most
+authoritative entities and, in the Editor and development builds, logs one warning per call site saying the call is
+ambiguous. With one cluster there is nothing to warn about.
+
+**D8 Positions that leave a cluster go in double, frame-local.** New, and the same on worker and client:
+
+- `PhysicsFrame.LocalOf(Transform)` / `NetworkIdentity.FramePosition`: where something is in its frame, `Double3`,
+  composed from local poses. Exact at any distance.
+- `PhysicsFrame.LocalToSimulation(Double3)` / `SimulationToLocal(Vector3) -> Double3`: the precise forms. The
+  `Vector3` forms stay and round at the frame's size, as they do today (1.6 cm at 205 km).
+- `PhysicsFrames.Offset(a, b)` and `Distance(a, b)` for two transforms anywhere in one scope: the difference taken
+  in double, returned as a `Vector3` in `a`'s simulation space. This is what "how far is that player" should call.
+- `PhysicsFrame.ClusterOf(Component)`, `ClusterAt(Double3)`, `Clusters`, and on a cluster `Root`, `Scene`,
+  `PhysicsScene`, `Origin`, `Members`.
+- `PhysicsFrame.Attach(Transform, Double3 frameLocal)`: put game content in the frame at a frame-local point. It
+  becomes a member of the right cluster and moves with it. This replaces parenting under `frame.Root` at a
+  frame-local `localPosition`, which is only right for a small frame.
+
+**D9 A lint ships with the package.** A Roslyn analyzer (asset label `RoslynAnalyzer`) flags, in code that can run on
+a worker: a `Transform.position` or `Rigidbody.position` of one object subtracted from or compared with another's
+(use `PhysicsFrames.Offset`); a stored `PhysicsScene` field (read `Identity.PhysicsScene`, or implement
+`OnPhysicsSceneChanged`); a child parented under `frame.Root` (use `Attach`); and a read of a container's
+`transform.localPosition` as a frame position (use `LocalOf`). Warnings, with a suppression comment, on by default
+for projects that have a frame larger than `ClusterReach`.
+
+**What a game must change** (measured against the one game that has a planet-sized frame):
+
+- its own frame conversion helpers, if they walk `frame.Root`'s transforms by hand, call §4's precise forms;
+- content parented under a planet's `frame.Root` uses `Attach`;
+- a cached `PhysicsScene` is read live or refreshed in `OnPhysicsSceneChanged`;
+- "the planet's physics scene" looked up by place rather than by entity takes a position.
+
+## 5. Inside Nebula
+
+Each of these reads one origin, root or scene per frame today and becomes per cluster:
+
+| Where | Change |
+|---|---|
+| `PhysicsFrame` (`Root`, `Scene`, `Origin`, `RootOffset`) | a list of clusters; the frame-wide members answer for the current one |
+| `PhysicsFrames.Create` / `Release` / `TakeScene` | cluster 0 at creation; scenes per cluster; pool of 32 |
+| `PhysicsFrames.Simulate` | steps every cluster's scene |
+| `AutoShift`, `ShiftOrigin`, `NextOrigin` | per cluster, inside the pass; `ShiftOrigin(frame, v)` stays and shifts the current cluster |
+| `BuildContent`, collider copies, `MoveKinematic` | the content is a member at frame-local zero, in whichever cluster owns that cell |
+| `ContainerRegistry` (baked and runtime children, lines 287, 652-706) | `Attach` at the placement's `Double3` centre instead of `SetParent(Root)` plus a float `localPosition` |
+| `NetworkIdentity.SetContainer`, `SetFramePose`, `PlaceInFrame`, `LocalPosition`, `SetLocalPose` | a member's local pose is `frameLocal - origin`; a move to a container in another cluster is a scene move with no space conversion |
+| `NetworkIdentity.ShiftFrameIn`, `StateHistory.Shift` | by cluster: history entries are tagged with the cluster they were recorded in |
+| `Container.InnerLocal`, cached bounds, `FrameHash` | through `LocalOf`; the hash stays in frame-local coordinates |
+| `PortalSpaces.SceneOf`, `FaceFrame`, portal proxies and queries | the scene and offset of the cluster the portal's face is in |
+| `HistoryRewind` | rewinds the cluster the query is made in |
+| `RuntimeGrid` hosted frame (`Shifted`, `HostOffset`), `NebulaChunks.Claims`, `RuntimeGridAllocator` | through `LocalOf` and the current cluster |
+| `WorkerInterest.ToAbsolute`, telemetry | `cluster.Origin + position` in double |
+| `FrameInertia` | the body's own cluster |
+
+## 6. Costs
+
+- **Per tick:** one `PhysicsScene.Simulate` per cluster. §9 has the measured cost per extra scene.
+- **The pass:** one hash insert per member every 8 ticks. A planet with 200 players has about 5,000 chunk members.
+- **A merge or a split:** moving the smaller side's members between scenes. §9 has the measured cost per chunk. It
+  happens when two groups come within reach of each other or part, not per tick.
+- **`Physics.SyncTransforms`** is process-wide and already called several times a tick. Clusters add none.
+
+## 7. What is not solved here
+
+- **The scope's own space.** Open space in a star system has one origin per scope per worker (`ScopeFrames`), which
+  follows the centroid of the worker's cells. Two ships a million kilometres apart on one worker have the same
+  problem at a larger scale. The cluster pass is written against "members with a `Double3` position under a root" so
+  the scope's space can use it (§8, M5).
+- **Wire precision of an entity directly in a large frame** (a ship above the chunks) stays container-local float,
+  1.6 cm at 205 km (D24). Simulation is exact; what is sent is rounded.
+- **A member larger than `ClusterReach`.** A member occupies the cell of its position only.
+- **Two workers in one process** share `PhysicsFrames`' static state (container-tree, tier limit). Unchanged.
+
+## 8. Milestones
+
+| | What | Proven by |
+|---|---|---|
+| M0 | Spike: Unity's cost and behaviour for many physics scenes and for moving bodies between them | §9 filled in |
+| M1 | Members carry the origin (D1) on the worker, one cluster; `LocalOf`, `Attach`, the precise conversions | a conformance scenario: a body in a chunk 200 km out steps under 0.1 mm; every existing scenario passes |
+| M2 | Several clusters: the pass, merge, split, moving members, the current cluster, §5 | scenarios: two crates on opposite sides of a 205 km frame both sleep within 2 s and hold to 0.1 mm; a body flown from one to the other merges and splits without a velocity change or a woken sleeper |
+| M3 | `Near`, `Offset`, the ambiguity warning, the analyzer, user docs (`guides/physics-frames.mdx`) | analyzer tests; docs build |
+| M4 | The game adopts it; scale check | the game's two-player precision test repeated; 200 scattered bots on one worker within tick budget |
+| M5 | Clusters for a scope's own space | a scenario: two bodies 10^9 m apart in one scope on one worker |
+| M6 | The client holds its frame as D1 does, and the draw-time child shift goes | scenario 49 passes without `ShiftChildrenWhileDrawing` |
+
+## 9. Unity facts (from the spike)
+
+To be filled in by M0.
