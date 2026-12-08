@@ -775,6 +775,34 @@ namespace Nebula
             SetFramePose(frame, localPosition, localRotation);
         }
 
+        /// <summary>
+        /// Authority: put the entity at an absolute point of its scope (a warp drop-out, a respawn, a saved place), in the
+        /// deepest container holding it, frames entered (<c>docs/frame-clusters.md</c> D33). The container is set before the
+        /// pose is written, and the pose goes in composed in double, so it is exact however far the point is from where the
+        /// entity stood. In a scope simulated in clusters the point is read about the cluster that owns it (the claim that
+        /// holds it, or one reserved there), where <see cref="PlaceInScope"/> with a point from
+        /// <see cref="ContainerRegistry.ToFrame(Double3, ulong)"/> would read it about the entity's own cluster and land
+        /// somewhere else. False when no container holds the point (no chunk leased there yet): the entity is left as it
+        /// was; lease the place and try again. On a client, where frames are drawn rather than simulated, only the pose is
+        /// written and the answer is true.
+        /// </summary>
+        /// <param name="absolute">The point in the scope's absolute coordinates.</param>
+        /// <param name="rotation">The rotation in the scope's own space.</param>
+        /// <returns>Whether the entity was placed.</returns>
+        public bool PlaceAtAbsolute(Double3 absolute, Quaternion rotation)
+        {
+            if (PhysicsFrames.RendersFrames)
+            {
+                PlaceInScope(ContainerRegistry.ToScopeSpace(absolute, InstanceId), rotation);
+                return true;
+            }
+            var into = ContainerRegistry.FindAtAbsolute(absolute, InstanceId, this, out var frame, out var local, ref rotation);
+            if (into == null) return false;
+            SetContainer(into);
+            SetFramePose(frame, local, rotation);
+            return true;
+        }
+
         /// <summary><see cref="PlaceInFrame(Container, Double3, Quaternion)"/> with a float position.</summary>
         public void PlaceInFrame(Container frame, Vector3 localPosition, Quaternion localRotation) =>
             PlaceInFrame(frame, Double3.From(localPosition), localRotation);

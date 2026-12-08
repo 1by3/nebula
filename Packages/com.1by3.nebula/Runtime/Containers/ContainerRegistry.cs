@@ -1505,7 +1505,7 @@ namespace Nebula
         public static Container FindInSpace(Vector3 position, Container exclude, ulong instanceId, NetworkIdentity subject, Container space) =>
             Find(position, exclude, instanceId, subject, space, nearestFallback: false);
 
-        private static Container Find(Vector3 worldPosition, Container exclude, ulong instanceId, NetworkIdentity subject, Container space, bool nearestFallback)
+        private static Container Find(Vector3 worldPosition, Container exclude, ulong instanceId, NetworkIdentity subject, Container space, bool nearestFallback, ScopeCluster about = null)
         {
             Container inside = null, nearest = null;
             float insideVolume = float.MaxValue, nearestDist = float.MaxValue;
@@ -1522,7 +1522,7 @@ namespace Nebula
                 FindAmong(RuntimeCandidates, worldPosition, exclude, instanceId, subject, space, ref inside, ref insideVolume, ref nearest, ref nearestDist);
             }
             // A carried box (a planet's) of another cluster of a clustered scope answers for where the point really is (D30).
-            var from = space == null ? ScopeClusters.FromOf(instanceId, subject != null ? subject.Container : null, worldPosition) : null;
+            var from = space == null ? about ?? ScopeClusters.FromOf(instanceId, subject != null ? subject.Container : null, worldPosition) : null;
             FindAmong(DynamicList, worldPosition, exclude, instanceId, subject, space, ref inside, ref insideVolume, ref nearest, ref nearestDist, from);
             if (!nearestFallback) return inside;
             if (inside == null && nearest == null)
@@ -1619,11 +1619,16 @@ namespace Nebula
                 var outer = PhysicsFrames.Convert(worldPosition, space, outerSpace);
                 // Out into a scope's space simulated in clusters, where the point is another cluster's (open space beside a
                 // planet): a box of that cluster, found where the point is about its origin (D30). SetContainer writes the
-                // pose about the new box's cluster.
-                if (outerSpace == null && ScopeClusters.TryOutOf(TopOf(space), outer, out var there, out var thereAt))
+                // pose about the new box's cluster. A point no claim holds gets a cluster reserved there, the one the chunk
+                // later registered at it joins; until a box of that cluster holds the point the entity stays in the frame,
+                // past its face (D32, NEB-520). A box of the carrier's cluster, the fallback below, would hold it hundreds
+                // of kilometres from that box, from where the next resolve takes it into the frame again.
+                if (outerSpace == null && ScopeClusters.TryOutOf(TopOf(space), outer, true, out var there, out var thereAt))
                 {
                     var across = Find(thereAt, space, instanceId, subject, null, nearestFallback: false);
                     if (across != null && ScopeClusters.In(there, across)) return across;
+                    HeldAtExit++;
+                    return current;
                 }
                 var found = outerSpace == null
                     ? Find(outer, space, instanceId, subject, null, nearestFallback: true)
@@ -1642,6 +1647,12 @@ namespace Nebula
 
         /// <summary>Resolves that took the shortcut of <see cref="StillAlone"/>, and those that searched (<see cref="Resolve"/>); for tests and profiling.</summary>
         internal static int FastResolves, FullResolves;
+        /// <summary>
+        /// Resolves that kept an entity in the frame it was leaving because no box of the clustered scope's space holds
+        /// the exit point yet (<c>docs/frame-clusters.md</c> D32): it leaves once a chunk is registered there. A count that
+        /// keeps growing means nothing leases the space at a frame's edge.
+        /// </summary>
+        public static long HeldAtExit { get; private set; }
         /// <summary>Why a full search ran: no current box, a frame / moving / not-scope-space current box, the point outside it, a neighbour or a moving or carried box that might hold the point.</summary>
         internal static int RefusedNoCurrent, RefusedFrame, RefusedOutside, RefusedNeighbour, RefusedMoving;
         internal static void ResetResolveCounters() { FastResolves = FullResolves = RefusedNoCurrent = RefusedFrame = RefusedOutside = RefusedNeighbour = RefusedMoving = 0; }
@@ -1798,6 +1809,44 @@ namespace Nebula
                 resolved = FindInSpace(p, null, instanceId, subject, space) ?? space;
             }
             return resolved;
+        }
+
+        /// <summary>
+        /// Where an entity placed at an absolute point of its scope goes (<see cref="NetworkIdentity.PlaceAtAbsolute"/>,
+        /// <c>docs/frame-clusters.md</c> D33): the deepest container holding the point, frames entered, or null when none
+        /// does. In a scope simulated in clusters the point is read about the cluster that owns it (the claim that holds it,
+        /// or one reserved there, as <see cref="ToFrame(Double3, ulong)"/> reserves), and only a box of that cluster, or a
+        /// carried box of another (a planet's, D30), can hold it. <paramref name="frame"/> is the outermost frame entered
+        /// (null for none) and <paramref name="local"/> the point in its coordinates (the scope's own space for null),
+        /// composed in double from the carrier's pose about its own cluster; <paramref name="rotation"/> is turned the same way.
+        /// </summary>
+        internal static Container FindAtAbsolute(Double3 absolute, ulong instanceId, NetworkIdentity subject, out Container frame, out Double3 local, ref Quaternion rotation)
+        {
+            frame = null;
+            var cluster = ScopeClusters.ForAbsolute(instanceId, absolute, reserve: true);
+            local = cluster != null ? absolute + cluster.OriginOffset : ToFramePrecise(absolute, instanceId);
+            var p = local.ToVector3();
+            var found = Find(p, null, instanceId, subject, null, nearestFallback: false, cluster);
+            if (found == null) return null;
+            if (cluster != null && !ScopeClusters.In(cluster, found))
+            {
+                // Only a carried box of another cluster answers for a point about this one (D30): it is about the box's cluster.
+                var its = ScopeClusters.ClusterOf(found);
+                if (!found.IsDynamic || its == null) return null;
+                local = absolute + its.OriginOffset;
+                p = local.ToVector3();
+            }
+            var into = EnterFrames(found, null, p, instanceId, subject);
+            for (var s = into != null ? into.InnerSpace : null; s != null; s = s.Space) if (s.Space == null) frame = s;
+            if (frame == null) return into;
+            // Into the outermost frame from its carrier's pose in the scope's space, both about the carrier's cluster: a
+            // conversion from the scope's space would guess the point's cluster from the claim it falls in.
+            PhysicsFrames.PoseInSpace(frame.transform, null, out var at, out var turn, out var scale);
+            var inverse = Quaternion.Inverse(turn);
+            var d = PhysicsFrames.Rotate(inverse, local - at);
+            local = new Double3(scale.x != 0f ? d.X / scale.x : d.X, scale.y != 0f ? d.Y / scale.y : d.Y, scale.z != 0f ? d.Z / scale.z : d.Z);
+            rotation = inverse * rotation;
+            return into;
         }
 
         /// <summary>

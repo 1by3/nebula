@@ -431,7 +431,13 @@ namespace Nebula.World
                 && (IsHosted ? container.Parent != null && container.Parent.ContainerId == HostContainerId : container.Parent == null);
             if (!chunk || !TryCoordOf(container.RuntimeId, out var c))
             {
-                if (!IsHosted) return CoordOf(entity.ToScope(entity.transform.position));
+                if (!IsHosted)
+                {
+                    // In a scope simulated in clusters, about the cluster of the root the entity stands in, not the claim its
+                    // point falls in: out of a planet's frame that point is hundreds of km from the planet's chunk (NEB-520).
+                    if (ScopeClusters.TryAbsoluteOf(entity, entity.ScopePositionPrecise, out var absolute)) return CoordOfAbsolute(absolute.ToVector3());
+                    return CoordOf(entity.ToScope(entity.transform.position));
+                }
                 return TryHostPosition(entity, out var hostPosition) ? CoordOfAbsolute(hostPosition) : CoordOf(entity.transform.position);
             }
             // In a hosted chunk: the chunk's place in its host plus the entity's place in the chunk, asked of the geometry,

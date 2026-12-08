@@ -408,9 +408,11 @@ namespace Nebula
         /// Leaving a frame into a clustered scope's space (D30): the point, about the cluster of the frame's carrier
         /// (<paramref name="fromTop"/>, the frame's top container), seen from the cluster whose claim holds where it really
         /// is. False when the scope has one origin, or that is the carrier's cluster. <paramref name="cluster"/> is the
-        /// cluster and <paramref name="there"/> the point about its origin.
+        /// cluster and <paramref name="there"/> the point about its origin. With <paramref name="reserve"/>, a point no claim
+        /// holds gets a cluster reserved for it, as <see cref="ContainerRegistry.ToFrame(Double3, ulong)"/> reserves one
+        /// (NEB-520, D32): the chunk later registered there is that cluster's member, and the entity leaves into it.
         /// </summary>
-        internal static bool TryOutOf(Container fromTop, Vector3 p, out ScopeCluster cluster, out Vector3 there)
+        internal static bool TryOutOf(Container fromTop, Vector3 p, bool reserve, out ScopeCluster cluster, out Vector3 there)
         {
             cluster = null;
             there = p;
@@ -418,7 +420,7 @@ namespace Nebula
             var root = fromTop.ScopeRoot;
             if (root == null || !Spaces.TryGetValue(root.InstanceId, out var space) || !space.ByMember.TryGetValue(root, out var from)) return false;
             var absolute = Double3.From(p) - from.OriginOffset;
-            var to = ClusterForAbsolute(space, absolute, reserve: false);
+            var to = ClusterForAbsolute(space, absolute, reserve);
             if (to == null || to == from || to.ClaimDistance(absolute + to.OriginOffset) > 0.0) return false;
             cluster = to;
             there = (absolute + to.OriginOffset).ToVector3();
@@ -442,6 +444,32 @@ namespace Nebula
         {
             var root = box != null ? box.ScopeRoot : null;
             return root != null && cluster.Space.ByMember.TryGetValue(root, out var c) && c == cluster;
+        }
+
+        /// <summary>
+        /// The cluster of scope <paramref name="instanceId"/> that owns the absolute point: the claim that holds it, a claim
+        /// that grows to hold it, or (with <paramref name="reserve"/>) a new one reserved there; null for a scope with one origin.
+        /// </summary>
+        internal static ScopeCluster ForAbsolute(ulong instanceId, Double3 absolute, bool reserve)
+        {
+            if (Spaces.Count == 0 || !Spaces.TryGetValue(instanceId, out var space)) return null;
+            return ClusterForAbsolute(space, absolute, reserve);
+        }
+
+        /// <summary>
+        /// Where <paramref name="entity"/> really is in its clustered scope, from its position in the scope's own space
+        /// (<see cref="NetworkIdentity.ScopePositionPrecise"/>): that position is about the cluster of the root it stands in,
+        /// through every frame and carrier, so its offset comes off (NEB-520). Read by the claim the point falls in instead,
+        /// a point that came up out of a planet's frame, hundreds of kilometres from the planet's chunk, would be read
+        /// about whichever cluster's claim happens to lie there in the shared simulation space. False for one origin.
+        /// </summary>
+        internal static bool TryAbsoluteOf(NetworkIdentity entity, Double3 scope, out Double3 absolute)
+        {
+            absolute = default;
+            var cluster = ClusterOf(entity);
+            if (cluster == null) return false;
+            absolute = scope - cluster.OriginOffset;
+            return true;
         }
 
         private static ScopeCluster ClusterForSimulation(ScopeSpace space, Double3 p)

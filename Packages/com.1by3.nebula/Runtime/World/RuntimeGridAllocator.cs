@@ -377,7 +377,11 @@ namespace Nebula.World
                 if (!grid.TryHostPosition(entity, out position)) return;
             }
             // Absolute, about the origin of the cluster the pawn stands in when its scope is simulated in clusters (D26).
-            else if (LeadSeconds > 0f) position = ContainerRegistry.ToAbsolutePrecise(entity.ToScope(entity.transform.position), grid.InstanceId).ToVector3();
+            // In a frame, about the cluster of the frame's carrier, not the claim the point falls in (NEB-520).
+            else if (LeadSeconds > 0f)
+                position = (ScopeClusters.TryAbsoluteOf(entity, entity.ScopePositionPrecise, out var absolute)
+                    ? absolute
+                    : ContainerRegistry.ToAbsolutePrecise(entity.ToScope(entity.transform.position), grid.InstanceId)).ToVector3();
             else { AddRing(grid.CoordOf(entity)); return; }
 
             var ahead = position;
