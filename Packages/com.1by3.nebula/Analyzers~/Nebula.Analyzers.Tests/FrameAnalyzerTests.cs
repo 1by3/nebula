@@ -142,6 +142,29 @@ public class FrameAnalyzerTests
     [Test] public void NEB0006_is_not_reported_in_a_Nebula_assembly() =>
         Assert.That(Run(Head + "class A { void M(PhysicsScene s, Vector3 o, Vector3 d) { s.Raycast(o, d); } }", "Nebula.Runtime"), Is.Empty);
 
+    // ---- NEB0007 ----
+
+    private const string ScopeHead = "using UnityEngine; using Nebula; using Nebula.World;\n";
+
+    [Test] public void Scope_origin_reads_in_a_plain_class_are_reported() =>
+        Assert.That(Run(ScopeHead + "class A { void M(ulong id) {\n var f = ScopeFrames.Of(id);\n var a = f.Cell;\n var b = f.OriginOffset;\n f.OriginOffsetPrecise(out var x, out var y, out var z);\n var s = f.CellSize;\n } }"),
+            Is.EqualTo(new[] { "NEB0007@4", "NEB0007@5", "NEB0007@6" }));
+
+    [Test] public void Scope_origin_read_in_a_MonoBehaviour_is_reported() =>
+        Assert.That(Run(ScopeHead + "class A : MonoBehaviour { ScopeFrame f; void Update() {\n var a = f.OriginOffset;\n } }"), Is.EqualTo(new[] { "NEB0007@3" }));
+
+    [Test] public void Scope_origin_read_in_a_NetworkBehaviour_is_fine() =>
+        Assert.That(Run(ScopeHead + "class A : NetworkBehaviour { ScopeFrame f; void M() {\n var a = f.Cell;\n f.OriginOffsetPrecise(out var x, out var y, out var z);\n } }"), Is.Empty);
+
+    [Test] public void Scope_origin_read_inside_Near_is_fine() =>
+        Assert.That(Run(ScopeHead + "class A : MonoBehaviour { void M(ScopeFrame f, Component e) {\n using (PhysicsFrames.Near(e)) {\n  var a = f.Cell;\n }\n using var _ = PhysicsFrames.Near(e);\n var b = f.OriginOffset;\n } }"), Is.Empty);
+
+    [Test] public void Scope_origin_read_after_a_closed_Near_is_reported() =>
+        Assert.That(Run(ScopeHead + "class A : MonoBehaviour { void M(ScopeFrame f, Component e) {\n using (PhysicsFrames.Near(e)) { }\n f.OriginOffsetPrecise(out var x, out var y, out var z);\n } }"), Is.EqualTo(new[] { "NEB0007@4" }));
+
+    [Test] public void NEB0007_is_not_reported_in_a_Nebula_assembly() =>
+        Assert.That(Run(ScopeHead + "class A { void M(ScopeFrame f) { var a = f.Cell; } }", "Nebula.World"), Is.Empty);
+
     // ---- switches ----
 
     private const string Bad = "class A { PhysicsScene s; void M(PhysicsFrame f, Transform t, Vector3 p) { t.SetParent(f.Root); var a = p - f.Origin; var b = f.Scene; } }";

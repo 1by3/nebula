@@ -15,6 +15,7 @@ namespace UnityEngine
         public static float SqrMagnitude(Vector3 a) => 0;
         public float magnitude => 0;
     }
+    public struct Vector3Int { public int x, y, z; }
     public struct RaycastHit { }
     public struct Ray { }
     public static class Mathf { public const float Infinity = float.PositiveInfinity; }
@@ -84,5 +85,17 @@ namespace Nebula
     {
         public virtual void OnPhysicsSceneChanged() { }
     }
+}
+namespace Nebula.World
+{
+    using UnityEngine;
+    public sealed class ScopeFrame
+    {
+        public Vector3Int Cell { get; }
+        public Vector3 OriginOffset { get; }
+        public Vector3 CellSize { get; }
+        public void OriginOffsetPrecise(out double x, out double y, out double z) { x = y = z = 0; }
+    }
+    public static class ScopeFrames { public static ScopeFrame Of(ulong instanceId) => null; }
 }";
 }

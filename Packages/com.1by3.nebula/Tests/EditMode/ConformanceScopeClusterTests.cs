@@ -107,6 +107,7 @@ namespace Nebula.Tests
             NebulaChunks.ResetForNewSession();
             ScopeClusters.Reset();
             ScopeFrames.Remove(Scope);
+            ScopeFrames.Remove(InstanceKey);
             _chunks.Clear();
             if (_scene.IsValid()) EditorSceneManager.ClosePreviewScene(_scene);
             if (_material != null) Object.DestroyImmediate(_material);
@@ -464,6 +465,102 @@ namespace Nebula.Tests
             Assert.That(Vector3.Angle(offset, new Vector3((float)(dir.X / len), (float)(dir.Y / len), (float)(dir.Z / len))), Is.LessThan(1e-3f), "Offset points the true way");
         }
 
+        // ------------------------------------------------------------------------------------ instance scopes (D28)
+
+        private const string InstanceKey = "instance/clusters";
+
+        /// <summary>A part of an instance scope, registered from its lease row (a root placement), leased here, with ground, in the scope's scene.</summary>
+        private Container Part(string part, Double3 at)
+        {
+            ulong scope = ScopeKeys.Hash(InstanceKey);
+            var info = new InstanceContainerInfo { InstanceId = scope, ScopeKey = InstanceKey, PartId = part };
+            var c = ContainerRegistry.RegisterRuntime(ScopeKeys.Hash(InstanceKey + "/" + part), ContainerPlacement.Root(at, new Vector3(200f, 40f, 200f)), info);
+            Assert.IsNotNull(c, $"part {part} registers");
+            ContainerRegistry.ApplyLease(c.ContainerId, W.Id, W.Index, 1);
+            c.transform.SetParent(null, true);
+            SceneManager.MoveGameObjectToScene(c.gameObject, _scene);
+            var g = new GameObject("ground");
+            g.transform.SetParent(c.transform, false);
+            g.transform.localPosition = new Vector3(0f, -0.5f, 0f);
+            g.AddComponent<BoxCollider>().size = new Vector3(200f, 1f, 200f);
+            return c;
+        }
+
+        [Test]
+        public void AnInstanceWhosePartsAreTenToTheNineMetresApartIsSimulatedInClustersAboutItsPin()
+        {
+            ulong scope = ScopeKeys.Hash(InstanceKey);
+            var hallAbs = new Double3(-69_812_950.423, -287_858.949, -89_203_063.320);
+            var vaultAbs = hallAbs + new Double3(1_000_000_000.0, 0.0, 250_000.5);
+            var hall = Part("hall", hallAbs);
+            var frame = ScopeFrames.Of(scope);
+            Assert.IsTrue(frame.IsPinned, "the instance's first part pinned its frame");
+            var pin = frame.PrimaryCell;
+            // The far part arrives while the instance has one origin: placed about the pin, 10^9 m out, where a float is 64 m apart.
+            var vault = Part("vault", vaultAbs);
+            var placed = new Vector3(0.37f, 0.5f, 0.61f);
+            var inHall = Crate(hall, placed);
+            ScopeClusters.Pass();
+            Assert.AreEqual(2, ScopeClusters.ClustersOf(scope).Count, "two parts 10^9 m apart are two clusters");
+            Assert.AreEqual(pin, frame.PrimaryCell, "the hall's cluster keeps the pin");
+            Assert.IsTrue(ScopeClusters.ClusterOf(hall).IsPrimary);
+            Assert.That(vault.transform.position.magnitude, Is.LessThan(20_000f), "the vault stands near Unity's origin now");
+            var vaultBack = ContainerRegistry.ToAbsolutePrecise(Double3.From(vault.transform.position), scope);
+            Assert.That(Distance(vaultBack, vaultAbs), Is.LessThan(Millimetre), "placed from its row's centre in double, exactly, though it arrived 64 m-coarse");
+            var inVault = Crate(vault, placed);
+            var near = Settle(inHall, hall, 60, 150, placed);
+            var after = Settle(inVault, vault, 60, 150, placed);
+            Debug.Log($"[scope-clusters] instance scope, parts 10^9 m apart: hall step {near.LargestStep * 1000:0.000} mm, drift {near.Drift * 1000:0.000} mm; " +
+                      $"vault step {after.LargestStep * 1000:0.000} mm, drift {after.Drift * 1000:0.000} mm, placed within {after.Placement * 1000:0.000} mm, slept {after.Slept}, at {after.Sim}; vault read back {Distance(vaultBack, vaultAbs) * 1000:0.000} mm off");
+            foreach (var r in new[] { near, after })
+            {
+                Assert.That(r.LargestStep, Is.LessThan(Millimetre));
+                Assert.That(r.Drift, Is.LessThan(Millimetre));
+                Assert.IsTrue(r.Slept);
+                Assert.That(r.Placement, Is.LessThan(Millimetre));
+            }
+            // Inside the vault's callbacks the frame answers for the vault's cluster; outside, for the pin's.
+            using (PhysicsFrames.Near(inVault)) Assert.AreEqual(ScopeClusters.ClusterOf(vault).Cell, frame.Cell);
+            Assert.AreEqual(pin, frame.Cell);
+
+            // The vault leaves this worker: one group again, about the pin, and nothing in the hall moved.
+            var hallBefore = inHall.transform.position;
+            Object.DestroyImmediate(inVault.gameObject);
+            Assert.IsTrue(ContainerRegistry.UnregisterRuntime(vault.RuntimeId));
+            ScopeClusters.Pass();
+            Assert.IsFalse(ScopeClusters.IsClustered(scope), "one origin again");
+            Assert.AreEqual(pin, frame.PrimaryCell, "the pin's");
+            Assert.AreEqual(hallBefore, inHall.transform.position);
+            // And the frame goes with the instance's last part, its clusters with it.
+            Object.DestroyImmediate(inHall.gameObject);
+            Assert.IsTrue(ContainerRegistry.UnregisterRuntime(hall.RuntimeId));
+            Assert.IsFalse(ScopeFrames.HasFrame(scope), "the pinned frame goes with the instance's last part");
+        }
+
+        [Test]
+        public void AGridTakingOverAClusteredInstanceFrameStandsEveryPartAboutOneOrigin()
+        {
+            ulong scope = ScopeKeys.Hash(InstanceKey);
+            var hallAbs = new Double3(1024.0 * 3 + 10.0, 0.0, 0.0);
+            var vaultAbs = hallAbs + new Double3(50_000_000.0, 0.0, 0.0);
+            var hall = Part("hall", hallAbs);
+            var vault = Part("vault", vaultAbs);
+            ScopeClusters.Pass();
+            Assert.IsTrue(ScopeClusters.IsClustered(scope));
+            // A grid names the scope: the pinned frame gives way, and its clusters with it, every part back about the pin's cell.
+            ScopeFrames.Ensure(InstanceKey, scope, new Vector3(1024f, 1024f, 1024f));
+            Assert.IsFalse(ScopeClusters.IsClustered(scope), "the clusters went with the pinned frame");
+            // The grid's activation re-places every container about its frame (docs/scope-frames.md D5); until then they stand
+            // about one origin, the pin's: the vault is where it is from the hall, to a float 50,000 km out.
+            var apart = Double3.From(vault.transform.position) - Double3.From(hall.transform.position);
+            double error = Distance(apart, vaultAbs - hallAbs);
+            Debug.Log($"[scope-clusters] a grid took over a clustered instance frame: the vault stands {error:0.000} m from where it is from the hall (one origin, 50,000 km apart)");
+            Assert.That(error, Is.LessThan(8.0), "both parts about one origin again");
+            ContainerRegistry.UnregisterRuntime(hall.RuntimeId);
+            ContainerRegistry.UnregisterRuntime(vault.RuntimeId);
+            ScopeFrames.Remove(InstanceKey);
+        }
+
         // ------------------------------------------------------------------------------------ costs
 
         [Test]
@@ -503,8 +600,14 @@ namespace Nebula.Tests
             long before = GC.GetAllocatedBytesForCurrentThread();
             ScopeClusters.Pass();
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            // What any re-pose pays on top of moving its own members: the runtime broad phase rebuilt whole, here over every
+            // root chunk, in buckets of four cells as a chunked world sets them (the case for making it incremental).
+            var rehash = new List<double>();
+            for (int i = 0; i < 20; i++) { watch.Restart(); ContainerRegistry.RehashRuntimeInternal(); rehash.Add(watch.Elapsed.TotalMilliseconds); }
+            rehash.Sort();
             Debug.Log($"[scope-clusters] {roots} root chunks in {clusters} clusters: first pass {first:0.00} ms, unchanged pass median {unchanged[10]:0.000} ms, " +
-                      $"1 % changed median {changed[10]:0.00} ms (p95 {changed[18]:0.00}), keep over 200 entities median {keep[10]:0.000} ms, unchanged pass allocates {allocated} B");
+                      $"1 % changed median {changed[10]:0.00} ms (p95 {changed[18]:0.00}), keep over 200 entities median {keep[10]:0.000} ms, unchanged pass allocates {allocated} B, " +
+                      $"a re-pose's full rehash of {ContainerRegistry.Runtime.Count} runtime containers median {rehash[10]:0.000} ms (p95 {rehash[18]:0.000})");
             Assert.That(clusters, Is.EqualTo(35), "the ship's cloud and 34 groups");
             Assert.That(unchanged[10], Is.LessThan(2.0), "an unchanged pass only checks its digest");
         }
