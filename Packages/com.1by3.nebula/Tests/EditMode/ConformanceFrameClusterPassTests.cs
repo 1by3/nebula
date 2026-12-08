@@ -432,6 +432,30 @@ namespace Nebula.Tests
                 double step = watch.Elapsed.TotalMilliseconds / steps;
                 Assert.That(() => PhysicsFrames.OriginStep(frame), UnityEngine.TestTools.Constraints.ConstraintExtensions.AllocatingGCMemory(Is.Not), "the origin step allocates nothing");
 
+                // The claim check every tick (NEB-512): each member as an entity standing directly in the frame, none of
+                // which left its claim, so each costs its full look-up.
+                var entities = new List<NetworkIdentity>(made.Count);
+                foreach (var go in made)
+                {
+                    var id = go.AddComponent<NetworkIdentity>();
+                    id.Container = _planet.Carried;
+                    entities.Add(id);
+                }
+                long kept = PhysicsFrames.KeptInClaims;
+                PhysicsFrames.KeepInClaims(entities);
+                watch.Restart();
+                for (int i = 0; i < steps; i++) PhysicsFrames.KeepInClaims(entities);
+                double claims = watch.Elapsed.TotalMilliseconds / steps;
+                // The floor under it: only reading every entity's transform.position.
+                var sink = Vector3.zero;
+                watch.Restart();
+                for (int i = 0; i < steps; i++)
+                    for (int k = 0; k < entities.Count; k++) sink += entities[k].transform.position;
+                double positions = watch.Elapsed.TotalMilliseconds / steps;
+                Assert.That(() => PhysicsFrames.KeepInClaims(entities), UnityEngine.TestTools.Constraints.ConstraintExtensions.AllocatingGCMemory(Is.Not), "the claim check allocates nothing");
+                Assert.AreEqual(kept, PhysicsFrames.KeptInClaims, "nothing left its claim, so nothing moved");
+                foreach (var id in entities) id.Container = null;
+
                 // 1 % of the members (50) step into the next cell along x and back, a pass after each move.
                 const int rounds = 10;
                 double changed = 0.0;
@@ -452,12 +476,13 @@ namespace Nebula.Tests
                 int members = 0;
                 foreach (var c in frame.Clusters) members += c.Members.Count;
                 TestContext.WriteLine($"{members} members in {frame.Clusters.Count} clusters: the first pass {first:0.00} ms; unchanged {unchanged:0.000} ms a pass, " +
-                                      $"{allocated} bytes allocated; 1 % changed cell {changed:0.000} ms a pass; the origin step {step:0.000} ms a tick");
+                                      $"{allocated} bytes allocated; 1 % changed cell {changed:0.000} ms a pass; the origin step {step:0.000} ms a tick; the claim check over {entities.Count} entities {claims:0.000} ms a tick, 0 bytes (reading their transform.position alone {positions:0.000} ms, summed to {sink.magnitude:0})");
                 Assert.AreEqual(5000, members, "every member is in a cluster");
                 Assert.That(frame.Clusters.Count, Is.InRange(150, 200), "about one cluster per place (a few places overlap)");
                 Assert.AreEqual(0L, allocated, "an unchanged pass allocates nothing");
                 Assert.That(unchanged, Is.LessThan(5.0), "an unchanged pass over 5,000 members is a digest of their cells (generous bound)");
                 Assert.That(step, Is.LessThan(5.0), "the origin step every tick is a bounds check per cluster (generous bound)");
+                Assert.That(claims, Is.LessThan(5.0), "the claim check every tick is a look-up per entity (generous bound)");
                 Assert.That(changed, Is.LessThan(40.0), "a pass that regroups 5,000 members (generous bound)");
             }
             finally

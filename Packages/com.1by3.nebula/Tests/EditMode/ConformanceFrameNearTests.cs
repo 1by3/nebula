@@ -205,19 +205,20 @@ namespace Nebula.Tests
             var (a, _, far) = TwoClusters();
             PhysicsFrames.Offset(a, far);
             PhysicsFrames.Distance(a, far);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; i++)
+            // GC.GetAllocatedBytesForCurrentThread reads 0 under Unity's Mono whatever is allocated: Unity's own constraint counts.
+            Assert.That(() =>
             {
-                PhysicsFrames.Offset(a, far);
-                PhysicsFrames.Distance(a, Frame, far.FramePosition);
-                using (PhysicsFrames.Near(far)) { }
-            }
-            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                for (int i = 0; i < 1000; i++)
+                {
+                    PhysicsFrames.Offset(a, far);
+                    PhysicsFrames.Distance(a, Frame, far.FramePosition);
+                    using (PhysicsFrames.Near(far)) { }
+                }
+            }, UnityEngine.TestTools.Constraints.ConstraintExtensions.AllocatingGCMemory(Is.Not), "no allocation");
             var watch = System.Diagnostics.Stopwatch.StartNew();
             for (int i = 0; i < 1000; i++) PhysicsFrames.Offset(a, far);
             watch.Stop();
-            TestContext.WriteLine($"1,000 times Offset, Distance and Near: {bytes} bytes; Offset {watch.Elapsed.TotalMilliseconds * 1000.0 / 1000:0.00} µs each");
-            Assert.AreEqual(0, bytes, "no allocation");
+            TestContext.WriteLine($"1,000 times Offset, Distance and Near: 0 bytes; Offset {watch.Elapsed.TotalMilliseconds * 1000.0 / 1000:0.00} µs each");
         }
 
         // ------------------------------------------------------------------------------------ 2: Near

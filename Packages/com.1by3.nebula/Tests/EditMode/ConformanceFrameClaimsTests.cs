@@ -393,7 +393,8 @@ namespace Nebula.Tests
             // By setting the container from where the transform is (a spawn at the returned position).
             var p = new Double3(30_000.0, Top + 30_000.0, 0.0); // 30 km from both
             var s = Frame.LocalToSimulation(p);
-            Assert.AreEqual(before + 1, Frame.Clusters.Count, "a place is reserved");
+            Assert.AreEqual(1, Frame.ReservationCount, "a place is reserved (NEB-512: a claim, no cluster until something comes)");
+            Assert.AreEqual(before, Frame.Clusters.Count, "no cluster yet");
             NetworkIdentity spawned = null;
             W1.Act(() =>
             {
@@ -423,10 +424,13 @@ namespace Nebula.Tests
             Tick(PhysicsFrames.ClusterPassTicks);
             int withUsed = Frame.Clusters.Count;
             var unused = new Double3(0.0, -Top, 0.0);
+            int reservations = Frame.ReservationCount;
             Frame.LocalToSimulation(unused);
-            Assert.AreEqual(withUsed + 1, Frame.Clusters.Count, "reserved");
+            Assert.AreEqual(reservations + 1, Frame.ReservationCount, "reserved");
+            Assert.AreEqual(withUsed, Frame.Clusters.Count, "with no cluster");
             Tick(PhysicsFrames.ClusterPassTicks * (PhysicsFrames.ReservedPasses + 2));
-            Assert.AreEqual(withUsed, Frame.Clusters.Count, "an unused reservation is released");
+            Assert.AreEqual(0, Frame.ReservationCount, "an unused reservation is released");
+            Assert.AreEqual(withUsed, Frame.Clusters.Count);
             Assert.That(Distance(spawned.FramePosition, p), Is.LessThan(1e-3), "and what was placed stays");
             CheckClaims("at the end");
             Object.DestroyImmediate(go);
