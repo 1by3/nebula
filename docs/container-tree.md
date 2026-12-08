@@ -119,14 +119,17 @@ client follows the grid of the chunk its pawn's carrier chain ends in (`NebulaCh
 `Container.OwnPhysicsFrame` (authored, or `ContainerPlacement.WithPhysicsFrame` for a runtime container). The frame
 (`PhysicsFrame`, managed by `PhysicsFrames`) is a Unity scene created with `LocalPhysicsMode.Physics3D` and one root
 object, the **frame root**. `Container.ContentRoot` is the frame root, so entities and fixed child containers of the
-framed container hang under it and their local pose is container-local either way. `Container.Space` is the nearest
+framed container hang under it. Their pose is container-local through `NetworkIdentity.LocalPosition`,
+`PhysicsFrame.LocalOf` and `PhysicsFrame.Attach`; their raw `localPosition` is too on a client, and on a worker less
+the frame's floating origin (D19). `Container.Space` is the nearest
 framed ancestor (the space a box lives in), `InnerSpace` the space what it holds lives in. Container-local "down" is
 Unity's "down" in the frame, so gravity, rigidbodies and character controllers work in the frame's own up with no
 game code. In the Editor outside play mode a test installs `PhysicsFrames.SceneFactory` (preview scenes have their
 own physics); with none, the root lives in its owner's scene and only physics isolation is lost.
 
-**D11 Simulation space and render space.** On a worker every frame root stays at its floating origin (D19) with no
-rotation: a worker never renders, and a frame's inside never depends on where the frame is. On a client the frame
+**D11 Simulation space and render space.** On a worker every frame root stays at the identity pose, its direct
+children carrying the frame's floating origin (D19, `docs/frame-clusters.md` D1): a worker never renders, and a
+frame's inside never depends on where the frame is. On a client the frame
 roots are posed at the carrier's interpolated pose, outermost first (`PhysicsFrames.PoseForRender`, at the end of
 `NebulaClient.Update`), so everything after it, cameras included, sees one world. A scope's origin shift on a client
 (`RuntimeGrid.ShiftOrigin`, or any shift of the public world's origin) poses the frames again before it returns: the
@@ -224,7 +227,9 @@ floats this close subtract exactly), and every leaf's sum stays a few hundred me
 start drawing (`RenderPipelineManager.beginContextRendering`, or `Camera.onPreCull` in the built-in pipeline) and every
 root and child is put back exactly when they finish (`endContextRendering`, `Camera.onPostRender`). No game code, and
 nothing Nebula reads (interpolation, prediction, `NetworkIdentity.LocalPosition`, the wire), sees the shifted poses.
-`PhysicsFrames.ShiftChildrenWhileDrawing = false` turns it off. A carrier standing in a frame that is drawn (a ship on
+`PhysicsFrames.ShiftChildrenWhileDrawing = false` turns it off. A worker needs none of this: its root's children
+carry the simulation origin permanently (D19, `docs/frame-clusters.md` D1), which is this shift made the worker's
+pose; the client keeps the draw-time shift until it adopts the same layout (`docs/frame-clusters.md` M6). A carrier standing in a frame that is drawn (a ship on
 a planet) has its own frame posed at its pose composed in double from its frame-local pose, not at Unity's
 `position`, which would round (h + C) the same way.
 
@@ -305,10 +310,19 @@ frame (between its hosted ground and the face of its box) through the carrier's 
 through a registry entry for the box, which a gateway outside every worker's process does not hold. A frame whose
 carrier the gateway has no record of fails closed, as an unknown container does (NEB-401, scenario 47).
 
-**D19 Floating origin per frame root.** A frame's coordinates can be large. `PhysicsFrame.Origin` is the frame-local
-point that sits at Unity's origin in simulation space; `PhysicsFrames.ShiftOrigin` moves the frame root (and with it
-everything in the frame), moves the cached history and interpolation of the frame's entities
-(`NetworkIdentity.ShiftFrameIn`) and raises `PhysicsFrame.Shifted`. Each worker calls `AutoShift` every tick: when
+**D19 Floating origin per frame.** A frame's coordinates can be large. `PhysicsFrame.Origin` is the frame-local
+point that sits at Unity's origin in simulation space (held in double by the frame's cluster, `FrameCluster.Origin`,
+`docs/frame-clusters.md`). On a worker the frame's root stays at the identity and each of its direct children (a
+*member*: a hosted chunk, a fixed child container, an entity standing directly in the frame, the frame's content)
+sits at its frame-local position less the origin, worked out in double (`docs/frame-clusters.md` D1, NEB-504): Unity
+composes a pose from the leaf up, so with the root at minus the origin and a chunk at its frame-local 200 km, what stood
+in the chunk was posed in 15.6 mm steps. `PhysicsFrames.ShiftOrigin` poses every member again about the new origin (a
+member placed with `PhysicsFrame.Attach` from its exact frame-local point, anything else moved by the delta), moves the
+cached history and interpolation of the frame's entities (`NetworkIdentity.ShiftFrameIn`) and raises
+`PhysicsFrame.Shifted` with the same delta as before. A client keeps the old layout (the root at minus the origin while
+it predicts, members at their frame-local positions, D2 there). Read a pose in a frame with `PhysicsFrame.LocalOf` or
+`NetworkIdentity.FramePosition` and put something into one with `PhysicsFrame.Attach`: under the root, `localPosition`
+is frame-local only while the origin is zero. Each worker calls `AutoShift` every tick: when
 the mean position of what it simulates in a frame is farther than `OriginShiftThreshold` (2,048 m) from the origin,
 the origin moves there, snapped to `OriginShiftStep` (1,024 m). Container-local coordinates, the wire and region
 keys do not change (`SimulationToLocal`, `LocalToSimulation`, and every conversion take the root offset off). The

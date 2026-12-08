@@ -1,6 +1,6 @@
 # Frame clusters: one worker simulates far-apart places in a frame precisely
 
-Status: **design, not built**. Decisions made without asking are marked **D#**. Builds on `docs/container-tree.md`
+Status: **design; M1 built (NEB-504, §8a)**. Decisions made without asking are marked **D#**. Builds on `docs/container-tree.md`
 (D11, D17, D19, D22, D24, D25) and reverses the last sentence of `docs/scope-frames.md` "Within-scope precision"
 ("the answer to it is more workers, not more frames"). The measured problem is in §0; the Unity facts the design
 rests on are in §9 and come from a spike (NEB-503; a throwaway PlayMode test, not kept in the package).
@@ -305,6 +305,44 @@ every cluster with a body steps every tick.
 | M4 | The game adopts it; scale check | the game's two-player precision test repeated; 200 scattered bots on one worker within tick budget |
 | M5 | Clusters for a scope's own space | a scenario: two bodies 10^9 m apart in one scope on one worker |
 | M6 | The client holds its frame as D1 does, and the draw-time child shift goes | scenario 49 passes without `ShiftChildrenWhileDrawing` |
+
+## 8a. As built (M1, NEB-504)
+
+D1 and D2 are built for one cluster per frame, with the helpers of D8 that M1 needs. What differs from the text above,
+and why:
+
+- **One value tells the two layouts apart.** `FrameCluster.MemberOrigin` (internal) is the frame-local point a member's
+  `localPosition` is measured from: the cluster's origin on a worker, zero on a client. The root's simulation pose is
+  `MemberOrigin - Origin` (the identity on a worker, minus the origin on a predicting client), and every helper
+  (`LocalOf`, `Attach`, `RootOffset`, `LocalToSimulation`, `SimulationToLocalPrecise`, `PoseInSpace`, the registry's
+  frame hash, `NetworkIdentity.LocalPosition` and `SetLocalPose`) reads it. Only `ShiftOrigin` asks the role
+  (`FrameCluster.MembersCarryOrigin`, true where frames are not rendered); a stored value rather than a role check
+  everywhere means a frame never changes layout under its members.
+- **Anchors.** `Attach` remembers the exact `Double3` it put a member at, with the `localPosition` it wrote. An origin
+  shift poses an anchored member again from that point; any other member, or an anchored one that has moved since, is
+  moved by the delta in double. Poses are composed from the transforms themselves (`LocalOf` reads `MemberOrigin +
+  localPosition`, not the anchor), so what Nebula computes agrees with where Unity has the object; only a container's
+  written-back placement (`ContainerRegistry.PlacementOf`, a detached child's row) reads the anchor, so a lease row
+  re-created after shifts carries its exact centre.
+- **`LocalOf` of something not under the root** reads it through the frame's simulation pose
+  (`SimulationToLocalPrecise`), or its drawn pose on a client drawing the frame.
+- **`NetworkIdentity.FramePosition` of an entity in no frame** is its position in its scope's own space, composed in
+  double from the local poses up to its scene (what the internal `FramePositionPrecise` already returned).
+- **`PhysicsFrame.Origin` stays a public `Vector3`** (narrowed, origins are multiples of `OriginShiftStep`, so exact);
+  `FrameCluster.Origin` is the `Double3`. `ShiftOrigin` gained a `Double3` overload; `NextOrigin` takes and returns
+  `Double3` and averages the worker's positions in double. The `AutoShift` callback still lists `Vector3` frame-local
+  positions: their mean is only snapped to 1,024 m.
+- **The registry's frame hash** stays in frame-local coordinates: a box's centre is composed in double from its local
+  poses (so adding and removing it always hit the same buckets whatever the origin), queries add `MemberOrigin`.
+- **Not changed:** `NetworkTransform`'s child transforms (`InLocalSpace`) sync the `localPosition` relative to their own
+  parent, which is part of the entity, so they never see the root's layout. A root `NetworkTransform` goes through
+  `NetworkIdentity.LocalPosition`/`SetLocalPose`. The client's drawing (D25) and prediction poses are untouched.
+
+For M2: `PhysicsFrame.Cluster` (internal) is the one cluster every call site uses; each becomes "the cluster of this
+member" or "the current cluster". Anchors are per cluster and must move with a member that changes cluster. The frame
+hash is per frame, in frame-local coordinates, so it does not care which cluster a box is in. `PoseInSpace`,
+`PointOf` and `LocalOf` find the root by walking up from the transform; with several roots they must find which
+cluster's root a transform hangs under.
 
 ## 9. Unity facts (from the spike)
 
