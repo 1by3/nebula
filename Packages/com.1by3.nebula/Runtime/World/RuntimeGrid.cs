@@ -422,7 +422,7 @@ namespace Nebula.World
             }
             // In a hosted chunk: the chunk's place in its host plus the entity's place in the chunk, asked of the geometry,
             // which alone knows where one cell ends and the next begins.
-            if (IsHosted) return Geometry.CellOf(container.transform.localPosition + entity.LocalPosition);
+            if (IsHosted) return Geometry.CellOf((PhysicsFrames.FrameLocalOf(container) + entity.LocalPosition).ToVector3());
             var local = entity.LocalPosition;
             return new Vector3Int(
                 c.x + Mathf.FloorToInt((local.x + CellSize.x / 2) / CellSize.x),

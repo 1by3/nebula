@@ -203,8 +203,9 @@ namespace Nebula
             frameKey = space != null ? RegionKeys.FrameKeyOf(space.Ref) : 0UL;
             if (space != null)
             {
-                var origin = space.Frame != null && space.Frame.Root != null ? space.Frame.Root.position : Vector3.zero;
-                x = (double)position.x - origin.x; y = (double)position.y - origin.y; z = (double)position.z - origin.z;
+                // Frame-local, in double: the frame's origin taken off (D19; on a worker it sits in the root's children, D1).
+                var local = space.Frame != null && space.Frame.Root != null ? space.Frame.SimulationToLocalPrecise(position) : Double3.From(position);
+                x = local.X; y = local.Y; z = local.Z;
                 return;
             }
             var frame = Nebula.World.ScopeFrames.Of(e.InstanceId);

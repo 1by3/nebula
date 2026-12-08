@@ -363,11 +363,11 @@ namespace Nebula
                 EnsureHostedGrid(rowScope, gridKey, rowHost, rowDefinition);
                 return;
             }
-            var local = container.transform.localPosition;
+            var local = PhysicsFrames.PlacedCenterOf(container);
             EnsureHostedGrid(scopeKey, gridKey, host.ContainerId, new ChunkGridDefinition
             {
                 CellSize = container.Size,
-                Planar = local.y == 0f,
+                Planar = local.Y == 0.0,
                 Anchor = coord,
             });
         }

@@ -46,8 +46,7 @@ namespace Nebula
             var localRotation = Normalized(PhysicsFrames.ConvertLocal(face.Rotation, null, space));
             if (PhysicsFrames.InSimulationPose(space))
             {
-                var offset = frame.RootOffset;
-                var position = new Vector3((float)(local.X + offset.x), (float)(local.Y + offset.y), (float)(local.Z + offset.z));
+                var position = frame.LocalToSimulation(local);
                 var rotation = frame.Root != null ? frame.Root.rotation * localRotation : localRotation;
                 return new PortalFaceFrame(position, Normalized(rotation));
             }

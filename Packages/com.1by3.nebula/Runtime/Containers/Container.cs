@@ -217,7 +217,10 @@ namespace Nebula
         /// <summary>
         /// The transform what this container holds is parented under: the root of its physics frame when it has one
         /// (<see cref="PhysicsFrame.Root"/>), otherwise its own transform. Entities and fixed child containers hang
-        /// here, so their local pose is their container-local pose either way.
+        /// here. Under a frame's root, read their container-local pose with <see cref="NetworkIdentity.LocalPosition"/>
+        /// or <see cref="PhysicsFrame.LocalOf(Transform)"/>, and place them with <see cref="PhysicsFrame.Attach(Transform, Double3)"/>:
+        /// on a worker the root's direct children carry the frame's floating origin, so their <c>localPosition</c> is
+        /// container-local only while that origin is zero.
         /// </summary>
         public Transform ContentRoot => Frame != null && Frame.Root != null ? Frame.Root : transform;
 

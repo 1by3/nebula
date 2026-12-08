@@ -762,7 +762,7 @@ namespace Nebula
                 throw new InvalidOperationException($"{frame.ContainerId} is in another scope than {this}: commit a transfer into it instead");
             if (!PhysicsFrames.RendersFrames)
             {
-                var point = frame.Frame.LocalToSimulation(localPosition.ToVector3()); // only to find the box: the pose itself stays in double
+                var point = frame.Frame.LocalToSimulation(localPosition); // only to find the box: the pose itself stays in double
                 var found = ContainerRegistry.FindInSpace(point, null, InstanceId, this, frame) ?? frame;
                 SetContainer(ContainerRegistry.EnterFrames(found, frame, point, InstanceId, this));
             }
@@ -781,8 +781,14 @@ namespace Nebula
         /// </summary>
         public Double3 ScopePositionPrecise => PhysicsFrames.ConvertLocal(FramePositionPrecise, Space, null);
 
-        /// <summary>The entity's position in its <see cref="Space"/>'s frame-local coordinates (the scope's own space outside frames), in double.</summary>
-        internal Double3 FramePositionPrecise
+        /// <summary>
+        /// Where the entity stands in its <see cref="Space"/>'s frame, in that frame's own (frame-local) coordinates, in
+        /// double (<see cref="PhysicsFrame.LocalOf(Transform)"/>): composed from the local poses under the frame's root, so
+        /// it is exact however far from the frame's centre the entity is (a player in a chunk 200 km out on a planet), and
+        /// the same on a worker and on a client. An entity in no frame reads its position in its scope's own space,
+        /// composed the same way from the local poses up to its scene.
+        /// </summary>
+        public Double3 FramePosition
         {
             get
             {
@@ -790,6 +796,9 @@ namespace Nebula
                 return position;
             }
         }
+
+        /// <summary><see cref="FramePosition"/> (its name before it was public).</summary>
+        internal Double3 FramePositionPrecise => FramePosition;
 
         /// <summary>
         /// Write a pose given in <paramref name="frame"/>'s frame-local coordinates (the scope's own space for null) onto
@@ -2237,10 +2246,13 @@ namespace Nebula
             {
                 if (Container == null) return transform.position;
                 var root = Container.ContentRoot;
-                if (transform.parent == root) return transform.localPosition;
+                bool framed = root != Container.transform;
+                // Directly under a frame's root the local position carries the frame's floating origin on a worker
+                // (docs/frame-clusters.md D1); the frame-local one is the origin plus it, taken in double.
+                if (transform.parent == root) return framed ? Container.Frame.FromMember(transform.localPosition) : transform.localPosition;
                 // Not parented (a scene entity): a framed container's contents are already in its local coordinates
                 // in simulation space; anything else goes through the box's transform.
-                return root != Container.transform ? root.InverseTransformPoint(transform.position) : Container.ToLocal(transform.position);
+                return framed ? Container.Frame.FromMember(root.InverseTransformPoint(transform.position)) : Container.ToLocal(transform.position);
             }
         }
 
@@ -2269,10 +2281,11 @@ namespace Nebula
                 var root = container.ContentRoot;
                 if (t.parent == root)
                 {
-                    t.localPosition = localPosition;
+                    // Directly under a frame's root: the local position carries the floating origin on a worker (D1).
+                    t.localPosition = root != container.transform ? container.Frame.ToMember(localPosition) : localPosition;
                     t.localRotation = localRotation;
                 }
-                else if (root != container.transform) t.SetPositionAndRotation(root.TransformPoint(localPosition), root.rotation * localRotation);
+                else if (root != container.transform) t.SetPositionAndRotation(root.TransformPoint(container.Frame.ToMember(localPosition)), root.rotation * localRotation);
                 else t.SetPositionAndRotation(container.ToWorld(localPosition), container.Rotation * localRotation);
             }
             else

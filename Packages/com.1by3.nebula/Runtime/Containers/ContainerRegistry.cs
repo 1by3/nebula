@@ -297,10 +297,8 @@ namespace Nebula
                     var local = c.transform.InverseTransformPoint(child.transform.position);
                     var rotation = Quaternion.Inverse(c.transform.rotation) * child.transform.rotation;
                     child.transform.SetParent(null, true);
-                    if (child.gameObject.scene != frame.Root.gameObject.scene) UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(child.gameObject, frame.Root.gameObject.scene);
-                    child.transform.SetParent(frame.Root, false);
-                    child.transform.localPosition = local;
-                    child.transform.localRotation = rotation;
+                    // A member of the frame at its frame-local pose (docs/frame-clusters.md D1).
+                    frame.Attach(child.transform, Double3.From(local), rotation);
                     child.RefreshCache();
                 }
             }
@@ -658,12 +656,14 @@ namespace Nebula
                 UnregisterRuntime(id);
                 existing = null;
             }
+            // A child's centre in its parent's coordinates, in double: the placement's own when it came from one.
+            var localCenter = fromPlacement ? placement.Center : Double3.From(frameBounds.center);
             if (existing != null && parent != null)
             {
-                if (existing.transform.localPosition != frameBounds.center || existing.Size != frameBounds.size)
+                if (!PhysicsFrames.IsPlacedAt(parent, existing.transform, localCenter, frameBounds.center) || existing.Size != frameBounds.size)
                 {
                     RemoveFromHash(existing);
-                    existing.transform.localPosition = frameBounds.center;
+                    PhysicsFrames.PlaceIn(parent, existing.transform, localCenter, existing.transform.localRotation);
                     existing.Size = frameBounds.size;
                     existing.RefreshCache();
                     AddToHash(existing);
@@ -693,11 +693,9 @@ namespace Nebula
             var go = new GameObject(RuntimeContainerId(id));
             if (parent != null)
             {
-                // In the parent's frame: the box is axis-aligned there and moves and turns with it.
-                go.transform.SetParent(parent.ContentRoot, false);
-                if (go.scene != parent.ContentRoot.gameObject.scene) UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, parent.ContentRoot.gameObject.scene);
-                go.transform.localPosition = frameBounds.center;
-                go.transform.localRotation = Quaternion.identity;
+                // In the parent's frame: the box is axis-aligned there and moves and turns with it. Placed from the
+                // centre in double: under a frame's root it carries the floating origin (docs/frame-clusters.md D1).
+                PhysicsFrames.PlaceIn(parent, go.transform, localCenter, Quaternion.identity);
             }
             else
             {
@@ -761,7 +759,7 @@ namespace Nebula
             return new ContainerPlacement
             {
                 ParentId = parent != null ? parent.ContainerId : "",
-                Center = parent != null ? Double3.From(c.transform.localPosition) : ToAbsolutePrecise(c.WorldBounds.center, c.InstanceId),
+                Center = parent != null ? PhysicsFrames.PlacedCenterOf(c) : ToAbsolutePrecise(c.WorldBounds.center, c.InstanceId),
                 Size = c.Size,
                 Authority = c.Authority,
                 OwnPhysicsFrame = c.OwnPhysicsFrame,
@@ -798,7 +796,7 @@ namespace Nebula
                 var placement = new ContainerPlacement
                 {
                     ParentId = parent.ContainerId,
-                    Center = Double3.From(child.transform.localPosition),
+                    Center = PhysicsFrames.PlacedCenterOf(child),
                     Size = child.Size,
                     Authority = child.Authority,
                     OwnPhysicsFrame = child.OwnPhysicsFrame,
@@ -1159,6 +1157,10 @@ namespace Nebula
             var root = space != null && space.Frame != null ? space.Frame.Root : null;
             if (root == null) return null;
             inFrame = InRoot(root.worldToLocalMatrix, c.transform.localToWorldMatrix, c.Center, c.Size);
+            // Hashed in frame-local coordinates, which an origin shift does not change (on a worker the root's children
+            // carry the origin, docs/frame-clusters.md D1): the centre composed in double from the local poses, so the
+            // same box always lands in the same buckets, whatever the origin when it was added or removed.
+            if (PhysicsFrames.IsUnder(c.transform, root)) inFrame.center = space.Frame.PointOf(c.transform, c.Center).ToVector3();
             if (!FrameHash.TryGetValue(space, out var hash)) FrameHash[space] = hash = new Dictionary<Vector3Int, List<Container>>();
             return hash;
         }
@@ -1175,11 +1177,12 @@ namespace Nebula
             return new Bounds(c, new Vector3(d, d, d));
         }
 
-        /// <summary>A box of world coordinates as the box of a frame root's coordinates that holds it (the world box's corners, mapped).</summary>
-        private static Bounds InRoot(Transform root, Bounds world)
+        /// <summary>A box of world (simulation) coordinates as the box of a frame's own coordinates that holds it (the world box's corners, mapped).</summary>
+        private static Bounds InRoot(PhysicsFrame frame, Bounds world)
         {
+            var root = frame.Root;
             var m = root.worldToLocalMatrix;
-            var c = m.MultiplyPoint3x4(world.center);
+            var c = frame.FromMember(m.MultiplyPoint3x4(world.center));
             var e = world.extents;
             // The extents along each root axis: the absolute values of the matrix rows, applied to the world extents.
             var r0 = m.GetRow(0); var r1 = m.GetRow(1); var r2 = m.GetRow(2);
@@ -1257,7 +1260,7 @@ namespace Nebula
             if (!FrameHash.TryGetValue(space, out var hash) || hash.Count == 0) return;
             var root = space.Frame != null ? space.Frame.Root : null;
             if (root == null) return;
-            var local = InRoot(root, bounds);
+            var local = InRoot(space.Frame, bounds);
             RuntimeSeen.Clear();
             CollectHashed(hash, RuntimeSeen, BucketOf(local.min), BucketOf(local.max), result);
             RuntimeSeen.Clear();
@@ -1279,7 +1282,7 @@ namespace Nebula
                 var space = kv.Key;
                 var root = space != null && space.Frame != null ? space.Frame.Root : null;
                 if (root == null || kv.Value.Count == 0) continue;
-                var local = InRoot(root, bounds);
+                var local = InRoot(space.Frame, bounds);
                 CollectHashed(kv.Value, RuntimeSeen, BucketOf(local.min), BucketOf(local.max), result);
             }
             RuntimeSeen.Clear();
