@@ -753,5 +753,48 @@ namespace Nebula.Tests
             Assert.That(Vector3.Distance(ship.transform.position, shipFrame.RenderPosition), Is.LessThan(0.02f), "the ship's frame is drawn at the ship (composed in double through the planet's render pose)");
             Assert.That(worst, Is.LessThan(0.001f), "the crew member holds still against the ground beside the ship");
         }
+
+        /// <summary>
+        /// The scene render origin moves every root of the scene by -offset while cameras draw, a world-space canvas
+        /// included, leaves a screen-space overlay canvas where it is, and puts every root back exactly.
+        /// </summary>
+        [Test]
+        public void TheSceneShiftMovesEveryRootButAnOverlayCanvasAndPutsThemBack()
+        {
+            var plain = new GameObject("plain-root");
+            _objects.Add(plain);
+            plain.transform.position = new Vector3(20_003.25f, 11.5f, -7_000.125f);
+            var world = new GameObject("world-canvas");
+            _objects.Add(world);
+            world.AddComponent<Canvas>().renderMode = RenderMode.WorldSpace;
+            world.transform.position = new Vector3(19_990f, 4f, -7_010f);
+            var overlay = new GameObject("overlay-canvas");
+            _objects.Add(overlay);
+            overlay.AddComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+            var overlayAt = overlay.transform.position;
+            var cameraObject = new GameObject("player-camera");
+            _objects.Add(cameraObject);
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false;
+            camera.transform.position = new Vector3(20_000f, 10f, -7_000f);
+            var plainAt = plain.transform.position;
+            var worldAt = world.transform.position;
+            AsClient();
+
+            PhysicsFrames.BeginDrawing(new List<Camera> { camera });
+            var offset = SceneRenderOrigin.Offset;
+            Assert.AreEqual(SceneRenderOrigin.OffsetFor(new Vector3(20_000f, 10f, -7_000f)), offset, "the scene is moved by the camera's position on the step grid");
+            Assert.AreNotEqual(Vector3.zero, offset);
+            Assert.IsTrue(plain.transform.position.Equals(plainAt - offset), "a root moves by -offset");
+            Assert.IsTrue(world.transform.position.Equals(worldAt - offset), "a world-space canvas moves too");
+            Assert.IsTrue(overlay.transform.position.Equals(overlayAt), "a screen-space overlay canvas does not");
+            Assert.That(camera.transform.position.magnitude, Is.LessThan(SceneRenderOrigin.Step), "the camera is drawn near Unity's origin");
+            PhysicsFrames.EndDrawing();
+
+            Assert.AreEqual(Vector3.zero, SceneRenderOrigin.Offset);
+            Assert.IsTrue(plain.transform.position.Equals(plainAt), "put back exactly");
+            Assert.IsTrue(world.transform.position.Equals(worldAt), "put back exactly");
+            Assert.IsTrue(camera.transform.position.Equals(new Vector3(20_000f, 10f, -7_000f)), "the camera put back exactly");
+        }
     }
 }

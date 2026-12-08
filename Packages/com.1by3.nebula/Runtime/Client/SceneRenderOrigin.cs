@@ -121,7 +121,9 @@ namespace Nebula
         /// <summary>Raise <see cref="Drawing"/> with the current offset. Called by <see cref="PhysicsFrames"/> after both shifts.</summary>
         internal static void RaiseDrawing()
         {
-            try { Drawing?.Invoke(Offset); }
+            if (Drawing == null) return;
+            using var marker = NebulaMarkers.DrawHandlers.Auto();
+            try { Drawing.Invoke(Offset); }
             catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Drawing threw: {e}"); }
         }
 
@@ -178,8 +180,12 @@ namespace Nebula
                 Remember(camera.transform);
                 camera.transform.position -= offset;
             }
-            try { Shifted?.Invoke(offset); }
-            catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Shifted threw: {e}"); }
+            if (Shifted != null)
+            {
+                using var marker = NebulaMarkers.DrawHandlers.Auto();
+                try { Shifted.Invoke(offset); }
+                catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Shifted threw: {e}"); }
+            }
             return offset;
         }
 
@@ -187,8 +193,12 @@ namespace Nebula
         internal static void End()
         {
             if (!_shifted) return;
-            try { Restoring?.Invoke(Offset); }
-            catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Restoring threw: {e}"); }
+            if (Restoring != null)
+            {
+                using var marker = NebulaMarkers.DrawHandlers.Auto();
+                try { Restoring.Invoke(Offset); }
+                catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Restoring threw: {e}"); }
+            }
             for (int i = Moved.Count - 1; i >= 0; i--)
                 if (Moved[i].Key != null) Moved[i].Key.localPosition = Moved[i].Value;
             Moved.Clear();
@@ -206,8 +216,8 @@ namespace Nebula
             {
                 var go = RootScratch[i];
                 if (go == null || go == _persistentProbe) continue;
-                var canvas = go.GetComponent<Canvas>();
-                if (canvas != null && canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
+                // TryGetComponent: in the Editor a GetComponent that finds nothing allocates a placeholder, every root, every frame.
+                if (go.TryGetComponent<Canvas>(out var canvas) && canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
                 Move(go.transform, offset);
             }
             RootScratch.Clear();

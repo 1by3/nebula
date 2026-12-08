@@ -269,6 +269,12 @@ Unity's origin:
   `Drawing` or `Shifted`, or sets `SceneRenderOrigin.Enabled = false`. Particles in a custom simulation space stay
   where they were simulated too: Unity places them from that space's pose at simulation time, so moving the space's
   transform for drawing does not carry them. A system that should follow simulates in local space instead;
+- what it costs: the move and the restore themselves are a few writes per root (`nebula.draw.begin`,
+  `nebula.draw.end`), but every transform under a moved root is marked changed twice a frame, so the renderers' bounds
+  are recomputed for culling and, at the next `Physics.SyncTransforms`, every collider's pose is written again though
+  it ends where it was (a planet's frame with 3,000 colliders: about 1 ms a sync where nothing else moved it). The
+  game's handlers run inside both, under `nebula.draw.handlers`; moving many world-space particles there costs more
+  than the shift itself;
 - the draw hooks are installed whenever a client poses its frames, frames or none, so a client with no physics frames
   still gets the scene render origin. A frame whose owner was destroyed without being released is skipped. When Play
   ends in an Editor that keeps its domain, drawing ends and the render and content anchors and the scene render

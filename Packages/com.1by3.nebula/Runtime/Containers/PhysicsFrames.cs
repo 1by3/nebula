@@ -2587,6 +2587,7 @@ namespace Nebula
         internal static void BeginDrawing(IReadOnlyList<Camera> cameras)
         {
             if (_drawing || !RendersFrames) return;
+            using var marker = NebulaMarkers.DrawBegin.Auto();
             // A frame left at its simulation pose by a prediction step is drawn where it belongs (NEB-445). Drawing
             // queries nothing, so no sync is needed.
             if (_held) Unhold(false);
@@ -2631,6 +2632,7 @@ namespace Nebula
         internal static void EndDrawing()
         {
             if (!_drawing) return;
+            using var marker = NebulaMarkers.DrawEnd.Auto();
             _drawing = false;
             DrawnScopes.End();
             for (int i = _drawn.Count - 1; i >= 0; i--)

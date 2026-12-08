@@ -330,6 +330,8 @@ Unity stores every object's position in scene coordinates, and a float is about 
 
   `QueueInstancedDraws` stands for your own code: a scene position `p` is drawn at `p - offset`.
 - To move objects in a scene Nebula doesn't enumerate, call `SceneRenderOrigin.AddRoot`.
+- Keep your `Shifted`, `Drawing` and `Restoring` handlers cheap: they run every frame. Moving thousands of world-space particles there and back with `GetParticles` and `SetParticles` costs milliseconds a frame. A particle system that simulates in local space under a moved transform follows the shift for free. The `nebula.draw.handlers` profiler marker shows what your handlers cost.
+- Moving the scene and putting it back marks every moved transform as changed, so Unity recomputes the bounds of the renderers under them and, at the next `Physics.SyncTransforms`, the poses of their colliders, even though nothing ends up anywhere new. The `nebula.draw.begin` and `nebula.draw.end` markers show the move itself.
 
 To turn render origins off for one frame, set `frame.UseRenderOrigin = false`. To turn them off everywhere, set `PhysicsFrames.RenderOriginThreshold = float.PositiveInfinity`. Prediction is not affected either way: a predicted pawn always simulates at the frame's exact simulation pose.
 
