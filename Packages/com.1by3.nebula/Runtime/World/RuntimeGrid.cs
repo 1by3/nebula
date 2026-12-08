@@ -396,7 +396,12 @@ namespace Nebula.World
         /// <summary>Which cell a position in this grid's own floating-origin frame falls in.</summary>
         public Vector3Int CoordOf(Vector3 framePosition)
         {
-            if (IsHosted) return CoordOfAbsolute(framePosition - HostOffset());
+            if (IsHosted)
+            {
+                // Through the cluster of the host's frame whose region holds the position (docs/frame-clusters.md D12).
+                var host = Host;
+                return CoordOfAbsolute(host != null && host.Frame != null ? host.Frame.SimulationToLocal(framePosition) : framePosition);
+            }
             var origin = Frame.Cell;
             return new Vector3Int(
                 origin.x + Mathf.FloorToInt(framePosition.x / CellSize.x),
@@ -441,7 +446,13 @@ namespace Nebula.World
         /// </summary>
         public Vector3 CenterOf(Vector3Int coord)
         {
-            if (IsHosted) return AbsoluteCenterOf(Normalize(coord)) + HostOffset();
+            if (IsHosted)
+            {
+                // In the simulation space of the cluster near the cell (docs/frame-clusters.md D12); no place is reserved for it.
+                var host = Host;
+                var center = AbsoluteCenterOf(Normalize(coord));
+                return host != null && host.Frame != null ? host.Frame.LocalToSimulationNear(center) : center;
+            }
             var origin = Frame.Cell;
             return new Vector3(
                 (float)(((long)coord.x - origin.x + 0.5) * CellSize.x),

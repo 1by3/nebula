@@ -1187,9 +1187,11 @@ namespace Nebula
         /// <summary>A box of world (simulation) coordinates as the box of a frame's own coordinates that holds it (the world box's corners, mapped).</summary>
         private static Bounds InRoot(PhysicsFrame frame, Bounds world)
         {
-            var root = frame.Root;
+            // Through the cluster current, else the one whose region holds the box's centre (docs/frame-clusters.md D12).
+            var cluster = frame.ClusterForSimulation(world.center);
+            var root = cluster.Root != null ? cluster.Root : frame.Root;
             var m = root.worldToLocalMatrix;
-            var c = frame.FromMember(m.MultiplyPoint3x4(world.center));
+            var c = PhysicsFrame.FromMember(cluster, m.MultiplyPoint3x4(world.center));
             var e = world.extents;
             // The extents along each root axis: the absolute values of the matrix rows, applied to the world extents.
             var r0 = m.GetRow(0); var r1 = m.GetRow(1); var r2 = m.GetRow(2);

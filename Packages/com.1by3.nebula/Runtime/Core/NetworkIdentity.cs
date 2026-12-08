@@ -762,9 +762,15 @@ namespace Nebula
                 throw new InvalidOperationException($"{frame.ContainerId} is in another scope than {this}: commit a transfer into it instead");
             if (!PhysicsFrames.RendersFrames)
             {
-                var point = frame.Frame.LocalToSimulation(localPosition); // only to find the box: the pose itself stays in double
-                var found = ContainerRegistry.FindInSpace(point, null, InstanceId, this, frame) ?? frame;
-                SetContainer(ContainerRegistry.EnterFrames(found, frame, point, InstanceId, this));
+                // Only to find the box, in the simulation space of the cluster that owns the place: the pose itself stays in double.
+                Container into;
+                using (PhysicsFrames.Enter(frame.Frame.ClusterAt(localPosition) ?? frame.Frame.Cluster))
+                {
+                    var point = frame.Frame.LocalToSimulation(localPosition);
+                    var found = ContainerRegistry.FindInSpace(point, null, InstanceId, this, frame) ?? frame;
+                    into = ContainerRegistry.EnterFrames(found, frame, point, InstanceId, this);
+                }
+                SetContainer(into);
             }
             SetFramePose(frame, localPosition, localRotation);
         }

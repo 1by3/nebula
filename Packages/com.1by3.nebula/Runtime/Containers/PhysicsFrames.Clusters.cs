@@ -88,22 +88,21 @@ namespace Nebula
         }
 
         /// <summary>The cluster <paramref name="frame"/>'s frame-wide members answer for now (see <see cref="Current"/>).</summary>
-        internal static FrameCluster ClusterFor(PhysicsFrame frame)
+        internal static FrameCluster ClusterFor(PhysicsFrame frame) => CurrentFor(frame) ?? frame.Primary;
+
+        /// <summary>The cluster of <paramref name="frame"/> the current cluster names (itself, or the one its frame's carrier stands in), or null.</summary>
+        internal static FrameCluster CurrentFor(PhysicsFrame frame)
         {
             var current = Current;
-            if (current != null && !current.Released)
+            if (current == null || current.Released) return null;
+            if (current.Frame == frame) return current;
+            int hops = 0;
+            for (var s = current.Frame.Owner; s != null && hops <= ContainerRegistry.ChainBound; s = s.Space, hops++)
             {
-                if (current.Frame == frame) return current;
-                int hops = 0;
-                for (var s = current.Frame.Owner; s != null && hops <= ContainerRegistry.ChainBound; s = s.Space, hops++)
-                {
-                    if (s.Space == null || s.Space.Frame != frame) continue;
-                    var c = frame.ClusterUnder(s.transform);
-                    if (c != null) return c;
-                    break;
-                }
+                if (s.Space == null || s.Space.Frame != frame) continue;
+                return frame.ClusterUnder(s.transform);
             }
-            return frame.Primary;
+            return null;
         }
 
         /// <summary>
@@ -215,6 +214,7 @@ namespace Nebula
             if (!c.CellsDirty) return;
             c.CellsDirty = false;
             c.Cells.Clear();
+            c.Frame.CellOwnersDirty = true;
             if (c.Root == null) return;
             double reach = ReachOf(c.Frame);
             for (int i = 0; i < c.Root.childCount; i++)
@@ -229,7 +229,10 @@ namespace Nebula
         /// <summary>A member of <paramref name="cluster"/> stands at <paramref name="frameLocal"/>: its cell is the cluster's until the next pass.</summary>
         internal static void NoteCell(PhysicsFrame frame, FrameCluster cluster, Double3 frameLocal)
         {
-            if (!cluster.CellsDirty) cluster.Cells.Add(CellOf(frameLocal, ReachOf(frame)));
+            if (cluster.CellsDirty) return;
+            var cell = CellOf(frameLocal, ReachOf(frame));
+            cluster.Cells.Add(cell);
+            if (!frame.CellOwnersDirty) frame.CellOwners.TryAdd(cell, cluster);
         }
 
         /// <summary><see cref="NoteCell(PhysicsFrame, FrameCluster, Double3)"/> for member <paramref name="t"/>: every cell it occupies.</summary>
@@ -237,7 +240,11 @@ namespace Nebula
         {
             if (cluster.CellsDirty) return;
             CellsOfMember(t, frameLocal, ReachOf(frame), _memberCells);
-            for (int k = 0; k < _memberCells.Count; k++) cluster.Cells.Add(_memberCells[k]);
+            for (int k = 0; k < _memberCells.Count; k++)
+            {
+                cluster.Cells.Add(_memberCells[k]);
+                if (!frame.CellOwnersDirty) frame.CellOwners.TryAdd(_memberCells[k], cluster);
+            }
             _memberCells.Clear();
         }
 
@@ -255,6 +262,7 @@ namespace Nebula
             var cluster = ClusterForMember(frame, at, t);
             if (cluster != own) MoveToCluster(frame, t, cluster);
             NoteCells(frame, cluster, t, at);
+            ClaimMember(frame, cluster, t, at);
         }
 
         /// <summary>See <see cref="PhysicsFrame.ClusterAt(Double3)"/>.</summary>
@@ -324,9 +332,18 @@ namespace Nebula
             if (near != null) return near;
             // A member alone in its cluster stays there: its cluster follows it.
             if (alone) return own;
-            for (int i = 0; i < clusters.Count; i++)
-                if (clusters[i].Root != null && clusters[i].Root.childCount == 0) return clusters[i];
-            return NewCluster(frame, frameLocal);
+            FrameCluster empty = null;
+            for (int i = 0; i < clusters.Count && empty == null; i++)
+                if (clusters[i].Root != null && clusters[i].Root.childCount == 0 && clusters[i].Pending == 0) empty = clusters[i];
+            if (empty == null) empty = NewCluster(frame, frameLocal);
+            if (ClaimsFor(frame) && frame.Clusters.Count > 1)
+            {
+                // Room for it in simulation space (D12), before anything stands there.
+                for (int k = 0; k < cells.Count; k++) empty.Cells.Add(cells[k]);
+                frame.CellOwnersDirty = true;
+                Claim(frame, empty);
+            }
+            return empty;
         }
 
         /// <summary>Whether a member of <paramref name="frame"/> placed somewhere may land in another cluster than its own on this process.</summary>
@@ -346,6 +363,7 @@ namespace Nebula
             t.SetLocalPositionAndRotation(cluster.ToMember(frameLocal), localRotation);
             cluster.InfosDirty = true;
             NoteCells(frame, cluster, t, frameLocal);
+            ClaimMember(frame, cluster, t, frameLocal);
         }
 
         private static bool OnlyMember(FrameCluster c, Transform member) => c.Root != null && c.Root.childCount == 1 && member != null && member.parent == c.Root;
@@ -367,6 +385,7 @@ namespace Nebula
             c.CellsDirty = false;
             frame.AddCluster(c);
             frame._primary = null; // counted again on the next ask
+            frame.CellOwnersDirty = true;
             return c;
         }
 
@@ -378,9 +397,13 @@ namespace Nebula
             if (Current == c) Current = null;
             frame.RemoveCluster(c);
             if (frame._primary == c) frame._primary = null;
+            DropClaim(frame, c);
+            if (frame.Clusters.Count < 2) ClearClaims(frame);
             c.Released = true;
+            c.Pending = 0;
             c.Anchors.Clear();
             c.Cells.Clear();
+            frame.CellOwnersDirty = true;
             if (c.Root != null) Destroy(c.Root.gameObject);
             c.Root = null;
             if (c.OwnsScene) ReturnScene(c.Scene);
@@ -571,6 +594,8 @@ namespace Nebula
         internal static void OriginStep(PhysicsFrame frame)
         {
             if (ReleaseEmpty(frame) > 1) frame._primary = null; // authority changes between passes too
+            // A frame of several clusters keeps each in its claim (D12): members move only when a pass lays it out again.
+            if (frame.ClaimUnit > 0.0) return;
             using (Enter((FrameCluster)null)) Origins(frame);
         }
 
@@ -579,7 +604,7 @@ namespace Nebula
         {
             var clusters = frame.Clusters;
             for (int c = clusters.Count - 1; c > 0; c--)
-                if (clusters[c].Root == null || clusters[c].Root.childCount == 0) ReleaseCluster(clusters[c]);
+                if ((clusters[c].Root == null || clusters[c].Root.childCount == 0) && clusters[c].Pending == 0) ReleaseCluster(clusters[c]);
             return clusters.Count;
         }
 
@@ -593,7 +618,8 @@ namespace Nebula
         {
             double reach = ReachOf(frame);
             var clusters = frame.Clusters;
-            // A cluster left with no members goes, its scene back to the pool (D13).
+            // A cluster left with no members goes, its scene back to the pool (D13); a reservation waits a few passes.
+            AgeReservations(frame);
             ReleaseEmpty(frame);
             if (!CanAddClusters(frame))
             {
@@ -624,6 +650,8 @@ namespace Nebula
                 {
                     frame.PassesRegrouped++;
                     frame.SettledCells = HashAndRegroup(frame, reach) ? 0UL : digest;
+                    // Each cluster's claim holds its cells as they are now (D12).
+                    if (EnsureClaims(frame)) FitClaims(frame);
                 }
             }
             Origins(frame);
@@ -713,6 +741,8 @@ namespace Nebula
                 }
                 _memberCells.Clear();
             }
+            KeepReserved(frame);
+            frame.CellOwnersDirty = true;
             // 2 and 3, unless every member is in one cluster in cells that all touch (every small frame).
             bool moved = _cells.Count > 1 && !OneTouchingGroup(clusters.Count) && Regroup(frame);
             _pass.Clear();
@@ -731,7 +761,8 @@ namespace Nebula
                 Bounds(cluster, out var min, out var max);
                 var centre = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
                 frame.LargestExtent = Math.Max(frame.LargestExtent, Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)));
-                if (NextOrigin(cluster, centre, out var origin)) ShiftOrigin(cluster, origin);
+                // Several clusters: each stays in its claim (D12), laid out by the pass, not following its members.
+                if (frame.ClaimUnit <= 0.0 && NextOrigin(cluster, centre, out var origin)) ShiftOrigin(cluster, origin);
             }
             if (frame.LargestExtent > ClusterExtentWarning && Time.realtimeSinceStartup - frame.WarnedAt > 60f)
             {
@@ -882,12 +913,17 @@ namespace Nebula
             // The cells are now the keepers' (before the moves, which may add to them).
             for (int c = 0; c < frame.Clusters.Count; c++) frame.Clusters[c].Cells.Clear();
             for (int i = 0; i < _pass.Count; i++) keeper[Find(_pass[i].Cell)].Cells.Add(_cells[_pass[i].Cell]);
+            KeepReserved(frame);
+            frame.CellOwnersDirty = true;
+            // Each cluster's claim for the cells it keeps, before anything moves (D12): a new cluster takes a free place,
+            // and the members join their cluster there.
+            if (EnsureClaims(frame)) FitClaims(frame);
             foreach (var kv in batches) MoveToCluster(frame, kv.Value, kv.Key);
             // Clusters left with nothing go, their scenes back to the pool (D13).
             for (int c = frame.Clusters.Count - 1; c > 0; c--)
             {
                 var cluster = frame.Clusters[c];
-                if (cluster.Root == null || cluster.Root.childCount == 0) ReleaseCluster(cluster);
+                if ((cluster.Root == null || cluster.Root.childCount == 0) && cluster.Pending == 0) ReleaseCluster(cluster);
             }
             return batches.Count > 0;
         }

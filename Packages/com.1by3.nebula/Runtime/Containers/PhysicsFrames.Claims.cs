@@ -1,0 +1,571 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Nebula
+{
+    // Claims (docs/frame-clusters.md D12, M2b): on a worker, each cluster of a frame with several takes its own region of
+    // simulation space, a box on a lattice of the frame's ClusterReach that holds every member, padded by half the reach
+    // beyond the cells they occupy, and meets no other cluster's. Two members of different clusters are then at least the
+    // reach apart in simulation space, as they are in the frame, and a simulation-space position names one cluster.
+    public static partial class PhysicsFrames
+    {
+        /// <summary>Claims are laid out (tests switch them off to compare with M2's layout).</summary>
+        internal static bool ClaimsEnabled = true;
+
+        /// <summary>Passes an empty cluster reserved for a place is kept waiting for something to stand there.</summary>
+        internal const int ReservedPasses = 4;
+
+        /// <summary>Whether <paramref name="frame"/>'s clusters take claims on this process: a worker that may give it more than one.</summary>
+        internal static bool ClaimsFor(PhysicsFrame frame) => ClaimsEnabled && CanAddClusters(frame);
+
+        /// <summary>Re-entry guard: a claim being laid out moves members, whose behaviours may place more.</summary>
+        private static int _fitting;
+
+        // ---- lookups
+
+        /// <summary>The cluster whose claim holds <paramref name="position"/>, else the nearest claim's (with a warning once per call site).</summary>
+        internal static FrameCluster ClaimHolding(PhysicsFrame frame, Vector3 position)
+        {
+            var p = Double3.From(position);
+            if (frame.ClaimCells.TryGetValue(CellOf(p, frame.ClaimUnit), out var c)) return c;
+            FrameCluster best = null;
+            double bestDistance = double.MaxValue;
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                var k = clusters[i];
+                if (!k.HasClaim) continue;
+                double d = BoxDistance(p, k.ClaimLo, k.ClaimLo + k.ClaimSize, frame.ClaimUnit);
+                if (d < bestDistance) { bestDistance = d; best = k; }
+            }
+            if (best == null) return frame.Primary;
+            WarnOnce($"{frame}: the simulation-space position {position} is in no cluster's region, read in the nearest cluster's ({frame.IndexOfCluster(best)}). Convert positions of things outside the frame's clusters inside a callback for an entity, or through FrameCluster (docs/frame-clusters.md D12).");
+            return best;
+        }
+
+        /// <summary>
+        /// The cluster a frame-local place converts through with no current cluster: the one with a cell within half the
+        /// reach of it, else the first cluster of an empty frame, else a cluster reserved for the place.
+        /// </summary>
+        internal static FrameCluster ClusterForPlace(PhysicsFrame frame, Double3 local)
+        {
+            var near = ClusterWithin(frame, local);
+            if (near != null) return near;
+            var clusters = frame.Clusters;
+            if (clusters.Count == 1 && (clusters[0].Root == null || clusters[0].Root.childCount == 0)) return clusters[0];
+            return Reserve(frame, local);
+        }
+
+        /// <summary>The cluster with a cell within half of <see cref="PhysicsFrame.ClusterReach"/> of <paramref name="local"/> (the nearest), or null.</summary>
+        internal static FrameCluster ClusterWithin(PhysicsFrame frame, Double3 local)
+        {
+            double reach = ReachOf(frame);
+            RefreshCellOwners(frame);
+            var cell = CellOf(local, reach);
+            FrameCluster best = null;
+            double bestDistance = reach * 0.5;
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    for (int z = -1; z <= 1; z++)
+                    {
+                        var k = new Vector3Int(cell.x + x, cell.y + y, cell.z + z);
+                        if (!frame.CellOwners.TryGetValue(k, out var c)) continue;
+                        double d = BoxDistance(local, k, k + Vector3Int.one, reach);
+                        if (d < bestDistance || (best == null && d <= bestDistance)) { bestDistance = d; best = c; }
+                    }
+            return best;
+        }
+
+        private static void RefreshCellOwners(PhysicsFrame frame)
+        {
+            if (!frame.CellOwnersDirty) return;
+            frame.CellOwnersDirty = false;
+            var owners = frame.CellOwners;
+            owners.Clear();
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                EnsureCells(clusters[i]);
+                foreach (var cell in clusters[i].Cells) owners.TryAdd(cell, clusters[i]);
+            }
+        }
+
+        /// <summary>Distance from <paramref name="p"/> to the box of lattice cells <paramref name="lo"/> (inclusive) to <paramref name="hi"/> (exclusive) of side <paramref name="unit"/>.</summary>
+        private static double BoxDistance(Double3 p, Vector3Int lo, Vector3Int hi, double unit)
+        {
+            double dx = Math.Max(0.0, Math.Max(lo.x * unit - p.X, p.X - hi.x * unit));
+            double dy = Math.Max(0.0, Math.Max(lo.y * unit - p.Y, p.Y - hi.y * unit));
+            double dz = Math.Max(0.0, Math.Max(lo.z * unit - p.Z, p.Z - hi.z * unit));
+            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        private static readonly HashSet<string> _warnedSites = new HashSet<string>();
+        private static float _lastWalk = float.NegativeInfinity;
+
+        /// <summary>Warn once per call site outside Nebula (development builds and the Editor only).</summary>
+        private static void WarnOnce(string message)
+        {
+            if (!Debug.isDebugBuild && !Application.isEditor) return;
+            // A stack walk costs tens of microseconds: at most one every half second, and none after 64 sites.
+            float now = Time.realtimeSinceStartup;
+            if (_warnedSites.Count >= 64 || now - _lastWalk < 0.5f) return;
+            _lastWalk = now;
+            var trace = new System.Diagnostics.StackTrace(2, false);
+            string site = null;
+            var nebula = typeof(PhysicsFrames).Assembly;
+            for (int i = 0; i < trace.FrameCount; i++)
+            {
+                var method = trace.GetFrame(i).GetMethod();
+                if (method == null || method.DeclaringType == null || method.DeclaringType.Assembly == nebula) continue;
+                site = $"{method.DeclaringType.FullName}.{method.Name}@{trace.GetFrame(i).GetILOffset()}";
+                break;
+            }
+            if (site == null && trace.FrameCount > 0)
+            {
+                var m = trace.GetFrame(0).GetMethod();
+                site = m != null ? $"{m.DeclaringType?.FullName}.{m.Name}@{trace.GetFrame(0).GetILOffset()}" : "?";
+            }
+            if (!_warnedSites.Add(site ?? "?")) return;
+            NebulaLog.Warn($"{message} (at {site})");
+        }
+
+        // ---- reservations
+
+        /// <summary>
+        /// An empty cluster reserved for the frame-local place <paramref name="local"/> near no cluster: it owns the
+        /// place's cell and claims room for it, so a position converted through it and put back stands at the place.
+        /// Released after <see cref="ReservedPasses"/> passes unless something comes.
+        /// </summary>
+        private static FrameCluster Reserve(PhysicsFrame frame, Double3 local)
+        {
+            var c = NewCluster(frame, local);
+            c.Pending = ReservedPasses;
+            c.ReservedCell = CellOf(local, ReachOf(frame));
+            c.Cells.Add(c.ReservedCell);
+            frame.CellOwnersDirty = true;
+            Claim(frame, c);
+            return c;
+        }
+
+        /// <summary>Count down the reservations; one something stands in is an ordinary cluster from here on.</summary>
+        private static void AgeReservations(PhysicsFrame frame)
+        {
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                var c = clusters[i];
+                if (c.Pending == 0) continue;
+                if (c.Root != null && c.Root.childCount > 0) c.Pending = 0;
+                else c.Pending--;
+            }
+        }
+
+        /// <summary>A pending cluster keeps its reserved cell when the cells are worked out again from the members.</summary>
+        private static void KeepReserved(PhysicsFrame frame)
+        {
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++)
+                if (clusters[i].Pending > 0 && clusters[i].Root != null && clusters[i].Root.childCount == 0) clusters[i].Cells.Add(clusters[i].ReservedCell);
+        }
+
+        // ---- laying out claims
+
+        /// <summary>
+        /// Bring the frame's claims in line with its clusters: none with one cluster; with several, each cluster with
+        /// members or a reserved place holds one (taken when the frame gets its second cluster, kept on the lattice of the
+        /// reach at the time). False when the frame has no claims.
+        /// </summary>
+        private static bool EnsureClaims(PhysicsFrame frame)
+        {
+            if (!ClaimsFor(frame) || frame.Clusters.Count < 2)
+            {
+                if (frame.ClaimUnit > 0.0) ClearClaims(frame);
+                return false;
+            }
+            double reach = ReachOf(frame);
+            if (frame.ClaimUnit == reach) return true;
+            ClearClaims(frame);
+            frame.ClaimUnit = reach;
+            FitClaims(frame);
+            return true;
+        }
+
+        private static void ClearClaims(PhysicsFrame frame)
+        {
+            frame.ClaimUnit = 0.0;
+            frame.ClaimCells.Clear();
+            frame.PlaceCursor.Clear();
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++) clusters[i].HasClaim = false;
+        }
+
+        /// <summary>Give <paramref name="c"/> the claim its cells need now (entering claims first when the frame has none).</summary>
+        private static void Claim(PhysicsFrame frame, FrameCluster c)
+        {
+            if (frame.ClaimUnit <= 0.0)
+            {
+                EnsureClaims(frame); // lays every cluster out, c too
+                return;
+            }
+            if (EnsureClaims(frame)) FitClaim(frame, c);
+        }
+
+        private static readonly List<FrameCluster> _toFit = new List<FrameCluster>();
+        private static readonly List<long> _toFitWeight = new List<long>();
+
+        /// <summary>
+        /// Lay out every cluster's claim for its cells: first each claim that still holds its cluster's cells shrinks to
+        /// them; then the rest, the clusters with the most collider GameObjects first (D11) and empty ones last, grow in
+        /// place, move within their claim, or take a new one.
+        /// </summary>
+        internal static void FitClaims(PhysicsFrame frame)
+        {
+            if (frame.ClaimUnit <= 0.0) return;
+            var clusters = frame.Clusters;
+            _toFit.Clear();
+            _toFitWeight.Clear();
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                var c = clusters[i];
+                if (!NeedOf(frame, c, out var cLo, out var cHi, out var nLo, out var nHi))
+                {
+                    DropClaim(frame, c);
+                    continue;
+                }
+                if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize))
+                {
+                    if (nLo != c.ClaimLo || nHi - nLo != c.ClaimSize) SetClaim(frame, c, nLo, nHi - nLo);
+                    continue;
+                }
+                bool members = c.Root != null && c.Root.childCount > 0;
+                long weight = members ? CollidersOf(c) : -1;
+                int at = 0;
+                while (at < _toFit.Count && _toFitWeight[at] >= weight) at++;
+                _toFit.Insert(at, c);
+                _toFitWeight.Insert(at, weight);
+            }
+            for (int i = 0; i < _toFit.Count; i++) FitClaim(frame, _toFit[i]);
+            _toFit.Clear();
+            _toFitWeight.Clear();
+        }
+
+        /// <summary>
+        /// The cells <paramref name="c"/> occupies (<paramref name="cLo"/> to <paramref name="cHi"/>, inclusive) and the
+        /// lattice box its members need where they are now (<paramref name="nLo"/> inclusive to <paramref name="nHi"/>
+        /// exclusive): the cells in simulation space, padded by half the reach. False for a cluster with no cells.
+        /// </summary>
+        private static bool NeedOf(PhysicsFrame frame, FrameCluster c, out Vector3Int cLo, out Vector3Int cHi, out Vector3Int nLo, out Vector3Int nHi)
+        {
+            cLo = cHi = nLo = nHi = default;
+            if (c.Root == null) return false;
+            EnsureCells(c);
+            if (c.Cells.Count == 0) return false;
+            bool first = true;
+            foreach (var cell in c.Cells)
+            {
+                if (first) { cLo = cHi = cell; first = false; continue; }
+                cLo = Vector3Int.Min(cLo, cell);
+                cHi = Vector3Int.Max(cHi, cell);
+            }
+            double reach = ReachOf(frame), unit = frame.ClaimUnit, half = reach * 0.5;
+            var a = c.MemberOrigin;
+            nLo = new Vector3Int(Down((cLo.x * reach - a.X - half) / unit), Down((cLo.y * reach - a.Y - half) / unit), Down((cLo.z * reach - a.Z - half) / unit));
+            nHi = new Vector3Int(Up(((cHi.x + 1) * reach - a.X + half) / unit), Up(((cHi.y + 1) * reach - a.Y + half) / unit), Up(((cHi.z + 1) * reach - a.Z + half) / unit));
+            return true;
+        }
+
+        private static int Down(double v) => (int)Math.Floor(v + 1e-9);
+        private static int Up(double v) => (int)Math.Ceiling(v - 1e-9);
+
+        private static bool Inside(Vector3Int lo, Vector3Int hi, Vector3Int boxLo, Vector3Int boxHi) =>
+            lo.x >= boxLo.x && lo.y >= boxLo.y && lo.z >= boxLo.z && hi.x <= boxHi.x && hi.y <= boxHi.y && hi.z <= boxHi.z;
+
+        /// <summary>
+        /// Give one cluster a claim that holds its cells (<see cref="FitClaims"/>' rules): keep or shrink the one it has;
+        /// move within it when its cells still fit it (a lone member that crossed a cell: an origin shift, as the frame's
+        /// origin following was); grow where it is when that room is free; when it is not, the cluster with fewer
+        /// collider GameObjects (D11) takes a new claim, the free place nearest Unity's origin, this one or those in the
+        /// way. A cluster's first claim is where its members are when that is about as near as the nearest free place.
+        /// Moving to a place is an origin shift for the members.
+        /// </summary>
+        internal static void FitClaim(PhysicsFrame frame, FrameCluster c)
+        {
+            if (frame.ClaimUnit <= 0.0) return;
+            if (!NeedOf(frame, c, out var cLo, out var cHi, out var nLo, out var nHi))
+            {
+                DropClaim(frame, c);
+                return;
+            }
+            var need = nHi - nLo;
+            if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize))
+            {
+                if (nLo != c.ClaimLo || need != c.ClaimSize) SetClaim(frame, c, nLo, need);
+                return;
+            }
+            bool members = c.Root != null && c.Root.childCount > 0;
+            bool level = frame.KeepOriginLevel;
+            // The size the cells need when placed on the lattice (a half cell of padding each side); across only, in a
+            // frame that keeps its origin level, whose claims sit at the height the members are at.
+            var size = cHi - cLo + new Vector3Int(2, 2, 2);
+            if (level) size.y = need.y;
+            if (members && c.HasClaim)
+            {
+                // Within its own claim, when the cells fit it.
+                if (size.x <= c.ClaimSize.x && size.z <= c.ClaimSize.z && (level || size.y <= c.ClaimSize.y))
+                {
+                    var lo = c.ClaimLo + new Vector3Int((c.ClaimSize.x - size.x) / 2, (c.ClaimSize.y - size.y) / 2, (c.ClaimSize.z - size.z) / 2);
+                    if (level) lo.y = nLo.y;
+                    if (Free(frame, lo, size, c))
+                    {
+                        Place(frame, c, lo, size, cLo);
+                        return;
+                    }
+                }
+                // Grown where it is: no move at all when the room is free; else whichever has fewer colliders moves.
+                if (Overlaps(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize))
+                {
+                    if (Free(frame, nLo, need, c))
+                    {
+                        SetClaim(frame, c, nLo, need);
+                        return;
+                    }
+                    if (Evict(frame, c, nLo, need))
+                    {
+                        SetClaim(frame, c, nLo, need);
+                        var evicted = new List<FrameCluster>(_evicted); // FitClaim may evict again
+                        _evicted.Clear();
+                        for (int i = 0; i < evicted.Count; i++) FitClaim(frame, evicted[i]);
+                        return;
+                    }
+                }
+            }
+            else if (members)
+            {
+                // A first claim: where the members are when that is about as near Unity's origin as the nearest free
+                // place (the frame's first cluster, whose origin followed them), else the nearest free place.
+                var nearest = NearestFree(frame, size, level ? nLo.y : (int?)null, c);
+                if (Free(frame, nLo, need, c) && CentreDistance(nLo, need) <= CentreDistance(nearest, size) + 1.0)
+                    SetClaim(frame, c, nLo, need);
+                else Place(frame, c, nearest, size, cLo);
+                return;
+            }
+            // A new place, the free one nearest Unity's origin.
+            DropClaim(frame, c);
+            Place(frame, c, NearestFree(frame, size, level ? nLo.y : (int?)null, c), size, cLo);
+        }
+
+        /// <summary>The distance from Unity's origin to the centre of a lattice box, in lattice cells.</summary>
+        private static double CentreDistance(Vector3Int lo, Vector3Int size)
+        {
+            double x = lo.x + size.x * 0.5, y = lo.y + size.y * 0.5, z = lo.z + size.z * 0.5;
+            return Math.Sqrt(x * x + y * y + z * z);
+        }
+
+        private static bool Overlaps(Vector3Int lo, Vector3Int hi, Vector3Int boxLo, Vector3Int boxHi) =>
+            lo.x < boxHi.x && hi.x > boxLo.x && lo.y < boxHi.y && hi.y > boxLo.y && lo.z < boxHi.z && hi.z > boxLo.z;
+
+        private static readonly List<FrameCluster> _evicted = new List<FrameCluster>();
+
+        /// <summary>
+        /// The clusters whose claims meet the box lose them when each has fewer collider GameObjects than
+        /// <paramref name="c"/> (D11): true, and they wait in <see cref="_evicted"/> to take new ones. Else nothing changes.
+        /// </summary>
+        private static bool Evict(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size)
+        {
+            _evicted.Clear();
+            for (int x = lo.x; x < lo.x + size.x; x++)
+                for (int y = lo.y; y < lo.y + size.y; y++)
+                    for (int z = lo.z; z < lo.z + size.z; z++)
+                        if (frame.ClaimCells.TryGetValue(new Vector3Int(x, y, z), out var o) && o != c && !_evicted.Contains(o)) _evicted.Add(o);
+            long weight = CollidersOf(c);
+            for (int i = 0; i < _evicted.Count; i++)
+            {
+                var o = _evicted[i];
+                bool oMembers = o.Root != null && o.Root.childCount > 0;
+                if (oMembers && CollidersOf(o) >= weight)
+                {
+                    _evicted.Clear();
+                    return false;
+                }
+            }
+            for (int i = 0; i < _evicted.Count; i++) DropClaim(frame, _evicted[i]);
+            return true;
+        }
+
+        /// <summary>
+        /// Put <paramref name="c"/>'s claim at lattice cells <paramref name="lo"/> (size <paramref name="size"/>) and its
+        /// members in it: cell <paramref name="cLo"/>'s corner half a cell in from the claim's (level frames keep their
+        /// height). An origin shift for the members when that moves them (sleepers stay asleep, velocities are kept, and
+        /// their entities hear <see cref="NetworkBehaviour.OnOriginShifted"/>); a cluster with no members just takes it.
+        /// </summary>
+        private static void Place(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size, Vector3Int cLo)
+        {
+            double reach = ReachOf(frame), unit = frame.ClaimUnit;
+            var origin = new Double3(
+                cLo.x * reach - (lo.x * unit + reach * 0.5),
+                cLo.y * reach - (lo.y * unit + reach * 0.5),
+                cLo.z * reach - (lo.z * unit + reach * 0.5));
+            if (frame.KeepOriginLevel) origin.Y = c.MemberOrigin.Y;
+            SetClaim(frame, c, lo, size);
+            if (origin == c.MemberOrigin) return;
+            if (c.Root != null && c.Root.childCount > 0)
+            {
+                _fitting++;
+                try { ShiftOrigin(c, origin); }
+                finally { _fitting--; }
+            }
+            else
+            {
+                c.Origin = origin;
+                c.MemberOrigin = origin;
+            }
+        }
+
+        private static void SetClaim(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size)
+        {
+            DropClaim(frame, c);
+            c.HasClaim = true;
+            c.ClaimLo = lo;
+            c.ClaimSize = size;
+            for (int x = lo.x; x < lo.x + size.x; x++)
+                for (int y = lo.y; y < lo.y + size.y; y++)
+                    for (int z = lo.z; z < lo.z + size.z; z++)
+                        frame.ClaimCells[new Vector3Int(x, y, z)] = c;
+        }
+
+        private static void DropClaim(PhysicsFrame frame, FrameCluster c)
+        {
+            if (!c.HasClaim) return;
+            c.HasClaim = false;
+            frame.PlaceCursor.Clear(); // room was freed: searches start from the nearest place again
+            var lo = c.ClaimLo;
+            var size = c.ClaimSize;
+            for (int x = lo.x; x < lo.x + size.x; x++)
+                for (int y = lo.y; y < lo.y + size.y; y++)
+                    for (int z = lo.z; z < lo.z + size.z; z++)
+                    {
+                        var k = new Vector3Int(x, y, z);
+                        if (frame.ClaimCells.TryGetValue(k, out var o) && o == c) frame.ClaimCells.Remove(k);
+                    }
+        }
+
+        private static bool Free(PhysicsFrame frame, Vector3Int lo, Vector3Int size, FrameCluster except)
+        {
+            for (int x = lo.x; x < lo.x + size.x; x++)
+                for (int y = lo.y; y < lo.y + size.y; y++)
+                    for (int z = lo.z; z < lo.z + size.z; z++)
+                        if (frame.ClaimCells.TryGetValue(new Vector3Int(x, y, z), out var o) && o != except) return false;
+            return true;
+        }
+
+        private static long CollidersOf(FrameCluster c)
+        {
+            long n = 0;
+            if (c.Root == null) return 0;
+            for (int i = 0; i < c.Root.childCount; i++)
+            {
+                c.Root.GetChild(i).GetComponentsInChildren(true, _colliderScratch);
+                n += _colliderScratch.Count;
+            }
+            _colliderScratch.Clear();
+            return n;
+        }
+
+        /// <summary>How far out, in lattice cells, the sorted list of places reaches; past it, places are found by search.</summary>
+        private const int PlacesReach = 16;
+
+        /// <summary>Places on the lattice by distance from Unity's origin, one list per parity of a claim's size (doubled centres).</summary>
+        private static readonly List<Vector3Int>[] _places = new List<Vector3Int>[8];
+
+        private static List<Vector3Int> PlacesFor(Vector3Int size)
+        {
+            int parity = (size.x & 1) | ((size.y & 1) << 1) | ((size.z & 1) << 2);
+            var list = _places[parity];
+            if (list != null) return list;
+            list = new List<Vector3Int>();
+            int px = size.x & 1, py = size.y & 1, pz = size.z & 1;
+            int r = 2 * PlacesReach + 1;
+            for (int x = -r; x <= r; x++)
+            {
+                if (((x & 1) != px)) continue;
+                for (int y = -r; y <= r; y++)
+                {
+                    if (((y & 1) != py)) continue;
+                    for (int z = -r; z <= r; z++)
+                    {
+                        if (((z & 1) != pz)) continue;
+                        list.Add(new Vector3Int(x, y, z));
+                    }
+                }
+            }
+            list.Sort((a, b) =>
+            {
+                int da = a.x * a.x + a.y * a.y + a.z * a.z, db = b.x * b.x + b.y * b.y + b.z * b.z;
+                if (da != db) return da.CompareTo(db);
+                if (a.x != b.x) return a.x.CompareTo(b.x);
+                if (a.y != b.y) return a.y.CompareTo(b.y);
+                return a.z.CompareTo(b.z);
+            });
+            _places[parity] = list;
+            return list;
+        }
+
+        /// <summary>
+        /// The free lattice box of <paramref name="size"/> whose centre is nearest Unity's origin (fill outward by
+        /// distance); at lattice height <paramref name="levelY"/> when given.
+        /// </summary>
+        private static Vector3Int NearestFree(PhysicsFrame frame, Vector3Int size, int? levelY, FrameCluster except)
+        {
+            var places = PlacesFor(size);
+            // Every place before the cursor was taken at the last search for this size, and nothing was freed since.
+            bool cursored = !levelY.HasValue && (except == null || !except.HasClaim);
+            int from = cursored && frame.PlaceCursor.TryGetValue(size, out int cursor) ? cursor : 0;
+            for (int i = from; i < places.Count; i++)
+            {
+                var d = places[i]; // doubled centre: 2 lo + size
+                var lo = new Vector3Int((d.x - size.x) / 2, (d.y - size.y) / 2, (d.z - size.z) / 2);
+                if (levelY.HasValue && lo.y != levelY.Value) continue;
+                if (!Free(frame, lo, size, except)) continue;
+                if (cursored) frame.PlaceCursor[size] = i;
+                return lo;
+            }
+            // Past the list: beyond every claim along +x.
+            int maxX = 0;
+            foreach (var k in frame.ClaimCells.Keys) maxX = Math.Max(maxX, k.x + 1);
+            var far = new Vector3Int(maxX, levelY ?? -size.y / 2, -size.z / 2);
+            NebulaLog.Warn($"{frame} has claims beyond {PlacesReach} lattice cells of Unity's origin: a cluster takes one at {far} (docs/frame-clusters.md D12).");
+            return far;
+        }
+
+        /// <summary>
+        /// After a member was placed between passes: when its cells reach past its cluster's claim, the claim is laid
+        /// out again now, so the member never stands in another cluster's region.
+        /// </summary>
+        internal static void ClaimMember(PhysicsFrame frame, FrameCluster cluster, Transform member, Double3 frameLocal)
+        {
+            if (frame.ClaimUnit <= 0.0 || _fitting > 0 || cluster == null) return;
+            if (cluster.HasClaim)
+            {
+                double reach = ReachOf(frame), unit = frame.ClaimUnit, half = reach * 0.5;
+                CellsOfMember(member, frameLocal, reach, _memberCells);
+                bool inside = true;
+                var a = cluster.MemberOrigin;
+                var boxLo = cluster.ClaimLo;
+                var boxHi = cluster.ClaimLo + cluster.ClaimSize;
+                for (int i = 0; i < _memberCells.Count && inside; i++)
+                {
+                    var k = _memberCells[i];
+                    var lo = new Vector3Int(Down((k.x * reach - a.X - half) / unit), Down((k.y * reach - a.Y - half) / unit), Down((k.z * reach - a.Z - half) / unit));
+                    var hi = new Vector3Int(Up(((k.x + 1) * reach - a.X + half) / unit), Up(((k.y + 1) * reach - a.Y + half) / unit), Up(((k.z + 1) * reach - a.Z + half) / unit));
+                    inside = Inside(lo, hi, boxLo, boxHi);
+                }
+                _memberCells.Clear();
+                if (inside) return;
+            }
+            _fitting++;
+            try { FitClaim(frame, cluster); }
+            finally { _fitting--; }
+        }
+    }
+}
