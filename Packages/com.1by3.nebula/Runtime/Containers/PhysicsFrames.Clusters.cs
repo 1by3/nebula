@@ -50,11 +50,13 @@ namespace Nebula
         public struct NearScope : IDisposable
         {
             private readonly FrameCluster _previous;
+            private readonly ScopeCluster _previousScope;
             private bool _set;
 
             internal NearScope(FrameCluster previous)
             {
                 _previous = previous;
+                _previousScope = ScopeClusters.Current;
                 _set = true;
             }
 
@@ -64,6 +66,7 @@ namespace Nebula
                 if (!_set) return;
                 _set = false;
                 Current = _previous != null && _previous.Released ? null : _previous;
+                ScopeClusters.Current = _previousScope != null && _previousScope.Released ? null : _previousScope;
             }
         }
 
@@ -82,7 +85,10 @@ namespace Nebula
         internal static NearScope Enter(NetworkIdentity entity)
         {
             if (RendersFrames || ReferenceEquals(entity, null) || entity == null) return default;
-            return Enter(SimulationClusterOf(entity));
+            var scope = Enter(SimulationClusterOf(entity));
+            // And the scope cluster its root container stands in (docs/frame-clusters.md D26).
+            ScopeClusters.Current = ScopeClusters.ClusterOf(entity);
+            return scope;
         }
 
         /// <summary>The cluster of its own space's frame <paramref name="entity"/> is simulated in, or null in no frame.</summary>

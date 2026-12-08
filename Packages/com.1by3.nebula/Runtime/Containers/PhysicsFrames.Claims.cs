@@ -379,7 +379,7 @@ namespace Nebula
         /// Warn once per call site outside Nebula (development builds and the Editor only). With
         /// <paramref name="nebulaSites"/> false, a call made by Nebula alone (no game frame on the stack) is not warned.
         /// </summary>
-        private static void WarnOnce(string message, bool nebulaSites = true)
+        internal static void WarnOnce(string message, bool nebulaSites = true)
         {
             if (!Debug.isDebugBuild && !Application.isEditor) return;
             // A stack walk costs tens of microseconds: at most one every half second, and none after 64 sites.
@@ -491,10 +491,42 @@ namespace Nebula
                 // Inside a container of its own that is still around it (one too large to claim more than its centre cell).
                 if (container != space && container.Contains(p)) continue;
                 PoseInSpace(t, space, out var local, out var rotation, out _);
-                if (ClusterWithin(frame, local) == own) continue;
+                var near = ClusterWithin(frame, local);
+                if (near == own) continue;
+                // Alone in its cluster and nobody's place: the claim goes with it, an origin shift of its cluster (D15).
+                if (near == null && FollowClaims && FollowWithClaim(own, t, p))
+                {
+                    FollowedClaims++;
+                    continue;
+                }
                 KeptInClaims++;
                 e.PlaceInFrame(space, local, rotation);
             }
+        }
+
+        /// <summary>Off: a lone member out of its claim is moved like any other, as before NEB-508 (for tests comparing the two).</summary>
+        internal static bool FollowClaims = true;
+
+        /// <summary>How many times <see cref="KeepInClaims"/> moved a lone member's cluster with it instead of moving the member (D15).</summary>
+        internal static long FollowedClaims;
+
+        /// <summary>
+        /// When the member <paramref name="t"/> hangs under is the only member of <paramref name="cluster"/>, shift the
+        /// cluster's origin so that <paramref name="p"/>, where <paramref name="t"/> stands in simulation space, is at the
+        /// centre of the cluster's claim again: a ship alone at 10^6 m/s keeps one cluster and one scene however far it
+        /// goes between passes (<c>docs/frame-clusters.md</c> D15). False, and nothing done, otherwise.
+        /// </summary>
+        private static bool FollowWithClaim(FrameCluster cluster, Transform t, Vector3 p)
+        {
+            if (!cluster.HasClaim || cluster.Root == null || cluster.Members.Count != 1) return false;
+            var member = cluster.Members[0];
+            if (member == null || (member != t && !IsUnder(t, member))) return false;
+            double unit = cluster.Frame.ClaimUnit;
+            var centre = new Double3((cluster.ClaimLo.x + cluster.ClaimSize.x * 0.5) * unit, (cluster.ClaimLo.y + cluster.ClaimSize.y * 0.5) * unit,
+                (cluster.ClaimLo.z + cluster.ClaimSize.z * 0.5) * unit);
+            var away = Double3.From(p) - centre;
+            ShiftOrigin(cluster, cluster.Origin + away);
+            return true;
         }
 
         /// <summary>Count down the reservations; one something stands in is an ordinary cluster from here on.</summary>

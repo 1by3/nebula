@@ -1513,6 +1513,8 @@ namespace Nebula
             // An entity a callback moved out of its cluster's claim goes to the cluster that owns where it now is, before
             // the scenes step (docs/frame-clusters.md §8e).
             PhysicsFrames.KeepInClaims(_authoritative);
+            // The same for an entity standing directly in a root container of a scope simulated in clusters (D24).
+            ScopeClusters.KeepInClaims(_authoritative);
             ProfSimulate.End();
             ProfFrameSim.Begin();
             // Proxies across portals are posed before the scenes step (docs/portals.md D26), so contacts get their velocity.
@@ -1529,6 +1531,8 @@ namespace Nebula
             // Each frame's members are grouped into clusters of things near each other, and each cluster's floating origin
             // stays near its members (docs/frame-clusters.md §3, docs/container-tree.md D19).
             PhysicsFrames.ClusterPass();
+            // Each scope's root containers are grouped into clusters, each about its own origin (docs/frame-clusters.md D21).
+            ScopeClusters.Tick();
             long tf4 = Stopwatch.GetTimestamp();
             ProfFPortals.Add(tf1 - tf0);
             ProfFInstances.Add(tf2 - tf1);

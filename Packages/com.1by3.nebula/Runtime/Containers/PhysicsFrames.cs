@@ -1787,8 +1787,11 @@ namespace Nebula
         {
             if (from == to) return point;
             var common = CommonSpace(from, to);
-            for (var s = from; s != common && s != null; s = s.Space) point = s.transform.TransformPoint(FromSimulation(s, point));
+            Container fromTop = null;
+            for (var s = from; s != common && s != null; s = s.Space) { point = s.transform.TransformPoint(FromSimulation(s, point)); fromTop = s; }
             if (to == common) return point;
+            // Through a scope's space simulated in clusters: from the origin of the cluster the point came up in to the one it goes down into (D26).
+            if (common == null) point = (Double3.From(point) + ScopeClusters.Across(fromTop, TopOf(to), Double3.From(point))).ToVector3();
             Descend(ref point, to, common);
             return point;
         }
@@ -2113,6 +2116,15 @@ namespace Nebula
             return Double3.From(c.transform.localPosition);
         }
 
+        /// <summary>The outermost space of a chain (the one standing directly in its scope's space), or null.</summary>
+        private static Container TopOf(Container space)
+        {
+            int hops = 0;
+            Container top = null;
+            for (var s = space; s != null && hops <= ContainerRegistry.ChainBound; s = s.Space, hops++) top = s;
+            return top;
+        }
+
         /// <summary>The innermost space both lie in (null: the scope's own space).</summary>
         public static Container CommonSpace(Container a, Container b)
         {
@@ -2158,12 +2170,16 @@ namespace Nebula
         {
             if (from == to) return point;
             var common = CommonSpace(from, to);
+            Container fromTop = null;
             for (var s = from; s != common && s != null; s = s.Space)
             {
                 PoseInSpace(s.transform, s.Space, out var position, out var rotation, out var scale);
                 point = position + Rotate(rotation, Scaled(point, scale));
+                fromTop = s;
             }
             if (to == common) return point;
+            // Through a scope's space simulated in clusters: from the origin of the cluster the point came up in to the one it goes down into (D26).
+            if (common == null) point += ScopeClusters.Across(fromTop, TopOf(to), point);
             var chain = SpacesDown(to, common);
             for (int i = chain.Count - 1; i >= 0; i--)
             {

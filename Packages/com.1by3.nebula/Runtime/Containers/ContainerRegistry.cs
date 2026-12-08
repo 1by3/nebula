@@ -635,7 +635,10 @@ namespace Nebula
                 // that already has a frame (a scoped grid's, or the pin of an earlier part) keeps it.
                 if (instance != null && instance.InstanceId != 0 && !ScopeFrames.HasFrame(instance.InstanceId) && !ScopeFrames.IsShared(instance.InstanceId))
                     ScopeFrames.Pin(instance.ScopeKey, instance.InstanceId, placement.Center.X, placement.Center.Y, placement.Center.Z);
-                return RegisterRuntime(id, new Bounds(ToFrame(placement.Center, instance?.InstanceId ?? 0UL), placement.Size), instance, placement, fromPlacement: true);
+                var root = RegisterRuntime(id, new Bounds(ToFrame(placement.Center, instance?.InstanceId ?? 0UL), placement.Size), instance, placement, fromPlacement: true);
+                // In a scope simulated in clusters, it stands in the cluster ToFrame placed it about (docs/frame-clusters.md D25).
+                if (root != null) ScopeClusters.Registered(root, placement.Center);
+                return root;
             }
             var parent = FindById(placement.ParentId);
             if (parent == null)
@@ -916,6 +919,8 @@ namespace Nebula
             bool last = true;
             foreach (var other in RuntimeList) if (other != null && other.InstanceId == instanceId) { last = false; break; }
             if (last) InstancePoses.Forget(instanceId);
+            // Its clusters on this worker go with it too (docs/frame-clusters.md D21).
+            if (last) ScopeClusters.Forget(instanceId);
             bool shared = ScopeFrames.IsShared(instanceId);
             if (!shared && (!ScopeFrames.HasFrame(instanceId) || !ScopeFrames.Of(instanceId).IsPinned)) return;
             foreach (var other in RuntimeList) if (other != null && other.InstanceId == instanceId) return;
@@ -932,7 +937,11 @@ namespace Nebula
         /// </summary>
         public static Bounds ToFrame(Bounds absolute, ulong instanceId)
         {
-            if (ScopeFrames.HasFrame(instanceId)) return new Bounds(absolute.center + ScopeFrames.Of(instanceId).OriginOffset, absolute.size);
+            // A scope simulated in clusters (docs/frame-clusters.md D26): the box goes about the origin of the cluster that
+            // owns its centre, or the nearest; a box that spans clusters is in neither whole, and answers for its centre's.
+            if (ScopeClusters.TryOffsetForAbsolute(instanceId, Double3.From(absolute.center), false, out var clustered))
+                return new Bounds((Double3.From(absolute.center) + clustered).ToVector3(), absolute.size);
+            if (ScopeFrames.HasFrame(instanceId)) return new Bounds(absolute.center + ScopeFrames.Of(instanceId).OriginOffsetQuiet(), absolute.size);
             var world = WorldOrigin.Definition;
             if (world == null) return absolute;
             var origin = world.FrameOrigin(Vector3Int.zero, WorldOrigin.Cell); // where absolute (0,0,0) sits in this frame
@@ -946,7 +955,7 @@ namespace Nebula
         /// </summary>
         public static Vector3 ToFrame(Double3 absolute, ulong instanceId)
         {
-            var origin = OriginOf(instanceId);
+            var origin = OriginFor(instanceId, absolute);
             return new Vector3((float)(absolute.X + origin.X), (float)(absolute.Y + origin.Y), (float)(absolute.Z + origin.Z));
         }
 
@@ -956,14 +965,14 @@ namespace Nebula
         /// </summary>
         internal static Double3 ToFramePrecise(Double3 absolute, ulong instanceId)
         {
-            var origin = OriginOf(instanceId);
+            var origin = OriginFor(instanceId, absolute);
             return new Double3(absolute.X + origin.X, absolute.Y + origin.Y, absolute.Z + origin.Z);
         }
 
         /// <summary>The inverse of <see cref="ToFrame(Double3, ulong)"/>: a frame position as an absolute one, in double.</summary>
         public static Double3 ToAbsolutePrecise(Vector3 frame, ulong instanceId)
         {
-            var origin = OriginOf(instanceId);
+            var origin = OriginAt(instanceId, Double3.From(frame));
             return new Double3(frame.x - origin.X, frame.y - origin.Y, frame.z - origin.Z);
         }
 
@@ -973,16 +982,28 @@ namespace Nebula
         /// </summary>
         public static Double3 ToAbsolutePrecise(Double3 frame, ulong instanceId)
         {
-            var origin = OriginOf(instanceId);
+            var origin = OriginAt(instanceId, frame);
             return new Double3(frame.X - origin.X, frame.Y - origin.Y, frame.Z - origin.Z);
         }
 
-        /// <summary>Where absolute (0,0,0) sits in a scope's frame, in double.</summary>
+        /// <summary>
+        /// Where absolute (0,0,0) sits in the simulation space an absolute point of a scope goes to: on a worker that
+        /// simulates the scope in clusters, the cluster that owns the point, or a new one made for it (a lease row far from
+        /// every cluster, a teleport; <c>docs/frame-clusters.md</c> D26); the scope's one origin otherwise.
+        /// </summary>
+        private static Double3 OriginFor(ulong instanceId, Double3 absolute) =>
+            ScopeClusters.TryOffsetForAbsolute(instanceId, absolute, true, out var offset) ? offset : OriginOf(instanceId);
+
+        /// <summary>Where absolute (0,0,0) sits for a simulation-space point of a scope: the cluster whose claim holds it, or the scope's one origin.</summary>
+        private static Double3 OriginAt(ulong instanceId, Double3 frame) =>
+            ScopeClusters.TryOffsetForSimulation(instanceId, frame, out var offset) ? offset : OriginOf(instanceId);
+
+        /// <summary>Where absolute (0,0,0) sits in a scope's frame, in double (its primary cluster's, for a scope in clusters).</summary>
         private static Double3 OriginOf(ulong instanceId)
         {
             if (ScopeFrames.HasFrame(instanceId))
             {
-                ScopeFrames.Of(instanceId).OriginOffsetPrecise(out double x, out double y, out double z);
+                ScopeFrames.Of(instanceId).OriginOffsetPreciseQuiet(out double x, out double y, out double z);
                 return new Double3(x, y, z);
             }
             var world = WorldOrigin.Definition;
@@ -998,7 +1019,9 @@ namespace Nebula
         /// <summary>A box in a scope's own frame as an absolute box: the inverse of <see cref="ToFrame(Bounds,ulong)"/>.</summary>
         public static Bounds ToAbsolute(Bounds frame, ulong instanceId)
         {
-            if (ScopeFrames.HasFrame(instanceId)) return new Bounds(frame.center - ScopeFrames.Of(instanceId).OriginOffset, frame.size);
+            if (ScopeClusters.TryOffsetForSimulation(instanceId, Double3.From(frame.center), out var clustered))
+                return new Bounds((Double3.From(frame.center) - clustered).ToVector3(), frame.size);
+            if (ScopeFrames.HasFrame(instanceId)) return new Bounds(frame.center - ScopeFrames.Of(instanceId).OriginOffsetQuiet(), frame.size);
             var world = WorldOrigin.Definition;
             if (world == null) return frame;
             var origin = world.FrameOrigin(Vector3Int.zero, WorldOrigin.Cell);
@@ -1137,6 +1160,9 @@ namespace Nebula
                         if (list.Count == 0) hash.Remove(key);
                     }
         }
+
+        /// <summary>Rebuild the runtime hash after root containers moved (a scope cluster's re-pose, <c>docs/frame-clusters.md</c> D25).</summary>
+        internal static void RehashRuntimeInternal() => RehashRuntime();
 
         private static void RehashRuntime()
         {
@@ -1563,6 +1589,9 @@ namespace Nebula
                 var found = outerSpace == null
                     ? Find(outer, space, instanceId, subject, null, nearestFallback: true)
                     : FindInSpace(outer, space, instanceId, subject, outerSpace) ?? outerSpace;
+                // Out into a scope's space simulated in clusters: the point is about the carrier's cluster, so only a box of
+                // that cluster can hold it; the scope's keep moves the entity to the cluster that owns where it is (D24).
+                if (outerSpace == null) found = ScopeClusters.WithinClusterOf(found, space);
                 return found ?? current;
             }
             var candidate = space == null

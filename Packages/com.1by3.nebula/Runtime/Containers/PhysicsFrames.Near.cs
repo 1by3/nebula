@@ -24,7 +24,11 @@ namespace Nebula
         {
             if (RendersFrames || thing == null) return default;
             var cluster = ClusterNamedBy(thing);
-            return cluster != null ? Enter(cluster) : default;
+            var scopeCluster = ScopeClusters.ClusterOf(thing);
+            if (cluster == null && scopeCluster == null) return default;
+            var scope = Enter(cluster ?? Current);
+            if (scopeCluster != null) ScopeClusters.Current = scopeCluster;
+            return scope;
         }
 
         /// <summary>
@@ -57,9 +61,7 @@ namespace Nebula
         public static Vector3 Offset(Component from, Component to)
         {
             if (from == null || to == null) return Vector3.zero;
-            var toSpace = SpaceOf(to);
-            PoseInSpace(to.transform, toSpace, out var target, out _, out _);
-            return InSimulationSpace(from, OffsetLocal(from, toSpace, target, out var fromSpace), fromSpace);
+            return InSimulationSpace(from, OffsetLocal(from, to, out var fromSpace), fromSpace);
         }
 
         /// <summary>
@@ -86,9 +88,7 @@ namespace Nebula
         public static double Distance(Component a, Component b)
         {
             if (a == null || b == null) return 0.0;
-            var toSpace = SpaceOf(b);
-            PoseInSpace(b.transform, toSpace, out var target, out _, out _);
-            return Length(OffsetLocal(a, toSpace, target, out _));
+            return Length(OffsetLocal(a, b, out _));
         }
 
         /// <summary><see cref="Distance(Component, Component)"/> to a point of a frame given in the frame's own coordinates.</summary>
@@ -109,6 +109,27 @@ namespace Nebula
             fromSpace = SpaceOf(from);
             PoseInSpace(from.transform, fromSpace, out var start, out _, out _);
             return ConvertLocal(target, toSpace, fromSpace) - start;
+        }
+
+        /// <summary>
+        /// <see cref="OffsetLocal(Component, Container, Double3, out Container)"/> to a thing: where both stand directly in
+        /// their scope's space, each position is taken about the scope's primary cluster first, so two things in two scope
+        /// clusters measure their true offset (<c>docs/frame-clusters.md</c> D26).
+        /// </summary>
+        private static Double3 OffsetLocal(Component from, Component to, out Container fromSpace)
+        {
+            var toSpace = SpaceOf(to);
+            PoseInSpace(to.transform, toSpace, out var target, out _, out _);
+            fromSpace = SpaceOf(from);
+            if (fromSpace == null)
+            {
+                // From scope space: the target up into scope space (about its own cluster's origin), then both about the
+                // scope's primary cluster's.
+                if (toSpace != null) target = ConvertLocal(target, toSpace, null);
+                PoseInSpace(from.transform, null, out var start, out _, out _);
+                return target + ScopeClusters.ToPrimary(to.transform) - (start + ScopeClusters.ToPrimary(from.transform));
+            }
+            return OffsetLocal(from, toSpace, target, out fromSpace);
         }
 
         /// <summary>A vector in <paramref name="space"/>'s own coordinates as one in the simulation (or drawn) space <paramref name="from"/> stands in.</summary>

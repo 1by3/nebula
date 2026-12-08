@@ -18,6 +18,7 @@ namespace Nebula
             Portals.ResetForNewSession();
             DrawnScopes.ResetForNewSession();
             PhysicsFrames.ResetForNewSession();
+            ScopeClusters.Reset();
             SceneEntities.ResetForNewSession();
             NetworkIdentity.Live.Clear();
             Container.ResetForNewSession();

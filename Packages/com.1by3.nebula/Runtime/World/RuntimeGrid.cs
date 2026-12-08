@@ -213,6 +213,10 @@ namespace Nebula.World
             if (IsHosted)
             {
                 var box = Geometry.BoundsOf(coord);
+                // A lattice's centre in double: a hosted grid's chunks may stand far from its host's origin, where a float is metres apart (NEB-508).
+                if (Geometry is ChunkLattice lattice)
+                    return ContainerPlacement.Child(HostContainerId, new Double3((coord.x + 0.5) * lattice.CellSize.x,
+                        lattice.Planar ? 0.0 : (coord.y + 0.5) * lattice.CellSize.y, (coord.z + 0.5) * lattice.CellSize.z), box.size, ContainerAuthority.Leased);
                 return ContainerPlacement.Child(HostContainerId, box.center, box.size, ContainerAuthority.Leased);
             }
             var center = new Double3((coord.x + 0.5) * CellSize.x, Planar ? 0.0 : (coord.y + 0.5) * CellSize.y, (coord.z + 0.5) * CellSize.z);
@@ -402,7 +406,8 @@ namespace Nebula.World
                 var host = Host;
                 return CoordOfAbsolute(host != null && host.Frame != null ? host.Frame.SimulationToLocalQuietFloat(framePosition) : framePosition);
             }
-            var origin = Frame.Cell;
+            // In a scope simulated in clusters, about the origin of the cluster whose claim holds the position (D26).
+            var origin = ScopeClusters.TryCellForSimulation(InstanceId, framePosition, out var clustered) ? clustered : Frame.PrimaryCell;
             return new Vector3Int(
                 origin.x + Mathf.FloorToInt(framePosition.x / CellSize.x),
                 Planar ? 0 : origin.y + Mathf.FloorToInt(framePosition.y / CellSize.y),
@@ -453,7 +458,8 @@ namespace Nebula.World
                 var center = AbsoluteCenterOf(Normalize(coord));
                 return host != null && host.Frame != null ? host.Frame.LocalToSimulationNear(center) : center;
             }
-            var origin = Frame.Cell;
+            // In a scope simulated in clusters, about the origin of the chunk's cluster (D25).
+            var origin = ScopeClusters.TryCellForCoord(this, Normalize(coord), out var clustered) ? clustered : Frame.PrimaryCell;
             return new Vector3(
                 (float)(((long)coord.x - origin.x + 0.5) * CellSize.x),
                 Planar
@@ -550,10 +556,17 @@ namespace Nebula.World
         {
             // A hosted grid has no origin of its own to move: it follows its host's frame (docs/container-tree.md D19, D22).
             if (IsHosted) return;
-            if (Planar) target = new Vector3Int(target.x, Frame.Cell.y, target.z);
+            // A scope a worker simulates in clusters keeps an origin per cluster, moved by the worker's pass (D23): one
+            // origin for the whole scope is no longer the scope's to move.
+            if (!IsPublic && ScopeClusters.IsClustered(InstanceId))
+            {
+                PhysicsFrames.WarnOnce($"{ScopeKey} is simulated in clusters on this worker, each about its own origin, so RuntimeGrid.ShiftOrigin was ignored: the worker keeps each cluster's origin near its members (docs/frame-clusters.md D23).", false);
+                return;
+            }
+            if (Planar) target = new Vector3Int(target.x, Frame.PrimaryCell.y, target.z);
             if (IsPublic) { ShiftOriginTo(target); return; }
-            if (target == Frame.Cell) return;
-            var delta = Frame.ShiftDelta(Frame.Cell, target);
+            if (target == Frame.PrimaryCell) return;
+            var delta = Frame.ShiftDelta(Frame.PrimaryCell, target);
             Suspend(InstanceId);
             PhysicsFrames.BeginRebase();
             // The frame moves first: ContainerRegistry asks the bounds hook, which recomputes every chunk of this
@@ -614,8 +627,8 @@ namespace Nebula.World
         /// </summary>
         public void KeepOriginNear(Vector3Int cell, int ring = 1)
         {
-            if (IsHosted) return;
-            var origin = Frame.Cell;
+            if (IsHosted || (!IsPublic && ScopeClusters.IsClustered(InstanceId))) return;
+            var origin = Frame.PrimaryCell;
             if (Planar) cell = new Vector3Int(cell.x, origin.y, cell.z);
             if (!IsNear(cell, origin, ring)) ShiftOrigin(cell);
         }

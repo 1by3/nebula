@@ -70,19 +70,70 @@ namespace Nebula.World
         /// <summary>
         /// The cell of this scope's grid that sits at Unity's origin. A following frame reports the cell its origin
         /// falls in, which it never chose.
+        /// <para>
+        /// On a worker whose part of this scope is simulated in several clusters (<c>docs/frame-clusters.md</c> D21), each
+        /// cluster has an origin cell of its own: inside an entity's callback this is the cell of the cluster the entity
+        /// is in; anywhere else it is the primary cluster's, and the read is warned once per call site, as reading a
+        /// frame-wide member of a physics frame is (D7). Convert a position by position instead
+        /// (<c>ContainerRegistry.ToFrame</c>, <c>ContainerRegistry.ToAbsolutePrecise</c>).
+        /// </para>
         /// </summary>
         public Vector3Int Cell
         {
             get
             {
                 if (IsPublic) return WorldOrigin.Cell;
-                if (_follow == null) return _cell;
+                if (_follow == null) return Clusters != null && !IsPinned && Clusters.TryCell(this, out var cell) ? cell : _cell;
                 var offset = _follow();
                 return new Vector3Int(
                     Mathf.FloorToInt(-offset.x / _cellSize.x),
                     Mathf.FloorToInt(-offset.y / _cellSize.y),
                     Mathf.FloorToInt(-offset.z / _cellSize.z));
             }
+        }
+
+        /// <summary>
+        /// The cell of this scope's grid at Unity's origin for the scope's primary cluster (or its only one), without
+        /// asking which cluster the caller means: what Nebula itself reads where the answer is the scope frame's own.
+        /// </summary>
+        internal Vector3Int PrimaryCell => IsPublic ? WorldOrigin.Cell : _follow == null ? _cell : Cell;
+
+        /// <summary>
+        /// The clusters a worker simulates a scope's space in (<c>docs/frame-clusters.md</c> D21), as the runtime assembly
+        /// answers for them: null until it sets itself here.
+        /// </summary>
+        internal static IClusterCells Clusters;
+
+        /// <summary>What a scope frame asks of the clusters its scope is simulated in.</summary>
+        internal interface IClusterCells
+        {
+            /// <summary>The origin cell <paramref name="frame"/>'s members answer for right now, when its scope has several clusters; false otherwise.</summary>
+            bool TryCell(ScopeFrame frame, out Vector3Int cell);
+        }
+
+        /// <summary>
+        /// Make <paramref name="cell"/> this scope's origin cell without moving anything or telling anyone: every member
+        /// already stands about it (the scope's last cluster took over, <c>docs/frame-clusters.md</c> D21).
+        /// </summary>
+        internal void AdoptCell(Vector3Int cell)
+        {
+            if (!IsPublic && _follow == null) _cell = cell;
+        }
+
+        /// <summary><see cref="OriginOffset"/> of the primary cluster, unwarned (what Nebula reads where the answer is the scope frame's own).</summary>
+        internal Vector3 OriginOffsetQuiet() => _follow != null ? _follow() : new Vector3(
+            (float)(-(long)PrimaryCell.x * (double)CellSize.x),
+            (float)(-(long)PrimaryCell.y * (double)CellSize.y),
+            (float)(-(long)PrimaryCell.z * (double)CellSize.z));
+
+        /// <summary><see cref="OriginOffsetPrecise"/> of the primary cluster, unwarned.</summary>
+        internal void OriginOffsetPreciseQuiet(out double x, out double y, out double z)
+        {
+            if (_follow != null) { OriginOffsetPrecise(out x, out y, out z); return; }
+            var cell = PrimaryCell;
+            x = -(long)cell.x * (double)CellSize.x;
+            y = -(long)cell.y * (double)CellSize.y;
+            z = -(long)cell.z * (double)CellSize.z;
         }
 
         /// <summary>Size of one cell of this scope's grid, in metres. The public frame's is the world definition's.</summary>
@@ -169,7 +220,7 @@ namespace Nebula.World
             ScopeFrames.RaiseShifted(this, delta);
         }
 
-        public override string ToString() => $"frame({(IsPublic ? "public" : ScopeKey)} @ {Cell}, cell {CellSize})";
+        public override string ToString() => $"frame({(IsPublic ? "public" : ScopeKey)} @ {PrimaryCell}, cell {CellSize})";
     }
 
     /// <summary>

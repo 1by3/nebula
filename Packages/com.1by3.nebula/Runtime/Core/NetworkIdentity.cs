@@ -1280,6 +1280,17 @@ namespace Nebula
         }
 
         /// <summary>
+        /// The root container this entity stands under moved in its scope's simulation space by <paramref name="delta"/>
+        /// (a scope cluster's re-pose, <c>docs/frame-clusters.md</c> D25), the entity with it: its cached positions follow,
+        /// as for an origin shift. One inside a physics frame keeps its frame's pose; only its history in scope space moves.
+        /// </summary>
+        internal void ShiftScopeSpace(Vector3 delta)
+        {
+            if (Space != null) _history?.Shift(delta, null);
+            else ShiftFrame(delta, null);
+        }
+
+        /// <summary>
         /// A physics frame's floating origin moved (<c>docs/container-tree.md</c> D19): the entities in that frame were
         /// moved with its root; their cached simulation-space positions follow here. Another entity's history entries
         /// recorded in that frame (before it left it) follow too.
