@@ -655,8 +655,9 @@ inside its claim's edge steps within 0.06 mm of 300 m/s every tick, its cluster'
 
 ## 8f. D20 and as built (NEB-513): one physics scene for a frame's clusters
 
-D13 to D19 are M5's (a scope's open space as a frame), designed on the `feat/frame-clusters-space` branch; they are
-not on this branch yet, and the numbers are kept free for them.
+D13 to D19 are M5 as option A (a scope's open space as a frame), designed on the parked `feat/frame-clusters-space`
+branch. M5 is built as option B instead (§8g, D21 to D27); of A, D14 (the space reach, a per-scope setting) and D15
+(a lone entity takes its cluster with it) are brought over, and the other numbers stay free.
 
 **D20 A frame's clusters may share its one physics scene.** From the game's scale check: 200 bodies each alone in a
 cluster cost a 24.5 to 25.1 ms tick against 6.0 to 6.9 ms in one cluster, 13.4 ms of it stepping scenes (about 66 µs a
@@ -764,6 +765,99 @@ The throttle (one walk per 0.5 s, 64 sites) is unchanged.
 differ are the scene of a lone cluster, `OnPhysicsSceneChanged`, `IsReentry` and the ambiguity warning for `Scene` and
 `PhysicsScene`. Scenario 87 (`ConformanceFrameSharedSceneTests`, both modes) holds the measures above; its
 `TheCostsWithBoxPruning` is explicit, because it switches the project's broadphase for its run.
+
+## 8g. M5 as option B (NEB-508): a scope's space in clusters, on a worker
+
+M5 gives a scope's open space what §1 to §8f gave a physics frame, without making it a frame: on a worker, the root
+containers of a scope are simulated in clusters, each about its own origin, in the one scene they already share (D20's
+shared mode, applied to a scope). A client, the wire, the lease rows and what is saved are unchanged: everything that
+leaves the worker is absolute (scope cells and frame-local doubles), and the clusters are the worker's own business.
+
+**D14 (brought over from A) The reach is a per-scope setting.** `ScopeClusters.SetReach(instanceId, metres)`, default
+`ScopeClusters.DefaultReach`, 4,096 m. It is the scope's `ClusterReach` (D3): two root containers closer than it are
+in one cluster.
+
+**D15 (brought over from A) A lone entity takes its cluster with it.** In a physics frame and in a scope's space, an
+authoritative entity alone in its cluster that `KeepInClaims` finds out of its claim moves the cluster's origin
+instead of moving to another cluster (`FollowWithClaim`; the test switch `PhysicsFrames.FollowClaims`). A fast mover
+in empty space is never re-posed and keeps one cluster.
+
+**D21 Members are the root containers a worker holds in the scope, grouped by the grid rule at the scope's reach.**
+A root container is one with no fixed parent that does not move and stands in the scope's own space (a chunk of the
+scope's grid, a placed room; not a chunk hosted in a planet's frame), in a scope whose `ScopeFrame` is not pinned,
+following or public. Its box counts the carriers standing in it whole (a planet in its chunk), so what their frames
+hold (a door on the planet's surface) is in its cluster's claim. `ScopeClusters.Pass` (every
+`PhysicsFrames.ClusterPassTicks`, after the frames' pass) groups them by the cells of the reach their absolute boxes
+meet (D3, up to `MaxMemberCells`), merging early and splitting late as D4. A pass whose roots did not change (a digest
+of their ids) costs a digest. Entities are not members: they stand in a member and go where it goes (but see D24).
+
+**D22 A member is posed at its absolute position minus its cluster's offset, inside a claim, in the scene it already
+shares.** Each cluster has an origin cell (`ScopeCluster.Cell`; simulation = absolute + `OriginOffset`, and
+`OriginOffset` = -Cell x CellSize) and a claim (D12): its members' boxes padded by half a reach, in whole reaches of
+simulation space, never meeting another claim. A new or moved cluster is placed in the free region nearest Unity's
+origin, one reach larger than it needs. The primary cluster carries the `ScopeFrame`'s own cell; with one group there
+are no clusters at all, and when the scope comes back to one group it adopts that group's cell (`AdoptCell`), moving
+nothing. Clusters are in one scene, so isolation is by distance (D20): the members of two clusters are at least a reach
+apart. A conversion that names an absolute point no claim holds reserves an empty cluster there, kept four passes, or until
+a group stands over it: one absolute point has one cluster, and a cluster with members answers for a point before a
+reservation does. When the scope's last runtime container on the worker goes, its clusters go with it.
+
+**D23 The worker keeps each cluster's origin near its members; nobody else moves it.** This replaces, for a
+clustered scope, `FollowOwnedCells`, `RuntimeGrid.ShiftOrigin` and `KeepOriginNear`: `ShiftOrigin` is ignored with a
+warning, `KeepOriginNear` returns at once, and the pass places a cluster again when its claim's far corner is more than
+`ScopeClusters.RecentreDistance` (8,192 m) from Unity's origin (or half its size plus a reach, for a larger claim) and
+its centre has moved more than a reach from where it was placed. A cluster a lone entity leads (D15, D24) is not
+recentred while its claim fits.
+
+**D24 Entities directly in a root container are kept in their cluster's claim.** After the callbacks, an authoritative
+entity standing directly in a clustered scope's root container (not inside a frame) more than half a reach out of its
+claim goes to the cluster whose claim holds where it is, or to a reservation made there, its absolute position,
+velocity and history kept (`NetworkIdentity.ShiftScopeSpace`). One alone in its cluster takes the cluster with it
+instead (D15), absorbing an empty cluster where it went, and the pass counts its container as reaching to it.
+
+**D25 A re-pose moves containers, entities, carriers and the registry together.** The pass and the keep move a
+cluster's members by `AboutCell` (a chunk's centre about its new cell, the same arithmetic as `RuntimeGrid.CenterOf`),
+inside `PhysicsFrames.BeginRebase`/`EndRebase`, so a planet's carrier and every frame it carries rebase by its own
+delta (D7's carrier rule, per cluster). Character controllers are suspended across it, entities in a moved root shift
+their history and interpolation, the runtime hash is rebuilt once, and `ScopeClusters.Reposed` (cluster, delta,
+containers) is raised for each cluster whose members moved. A chunk registered from its placement lands about the
+cluster that owns its position; `RuntimeGrid.CenterOf`/`CoordOf` and the hosted lattice's centre answer per cluster,
+in double where it matters (`ContainerPlacement.Child(string, Double3, ...)`).
+
+**D26 Inside a callback a position answers for the entity's cluster; outside one, by position.** The worker makes the
+ticking entity's scope cluster current (`ScopeClusters.Current`), as D7 does for frames, and `PhysicsFrames.Near`
+does the same. Public members that change meaning in a scope of several clusters on a worker:
+
+- `ScopeFrame.Cell`, `OriginOffset`, `OriginOffsetPrecise`: the current cluster's; with none current, the primary's,
+  with a once-per-site warning naming the by-position calls. A scope of one cluster answers as before.
+- `ContainerRegistry.ToFrame(Double3, instanceId)`, `ToFramePrecise`: about the cluster whose claim holds the
+  absolute point (reserving one if none does). `ToAbsolutePrecise(position, instanceId)`: about the cluster whose
+  claim holds the simulation point, else the nearest.
+- `ToFrame(Bounds)`/`ToAbsolute(Bounds)`: the whole box about the cluster of its centre; a box spanning two clusters
+  is not split (it is at least a reach across), and code that needs each part converts each.
+- `ScopeFrame.Shifted`/`AnyShifted` fire for the primary's origin only; the others' moves are `ScopeClusters.Reposed`.
+- `PhysicsFrames.Convert`/`ConvertLocal` through scope space carry a point from the cluster it came up in to the one it
+  goes down into; `Offset`/`Distance` between things in two clusters (a planet's rider and a far crate) are true
+  absolute offsets. A scope-space double from `ConvertLocal(..., null)` is about the from-side's cluster.
+
+**D27 One cluster is today's, bit for bit; clustering wants Automatic Box Pruning.** `ScopeClusters.Enabled` (on) is a
+test switch: a scope of one group is identical with it on and off (scenario 88). Re-poses happen in the scope's one
+scene, so under Sweep and Prune the first step after one re-sorts what it crossed; Nebula warns once in the Editor
+when a scope first goes into clusters under Sweep and Prune.
+
+**Measured** (scenario 88, `ConformanceScopeClusterTests`, Editor, one worker, tick 1/60 s, physics 1/30 s; chunk
+cell 2,048 m, reach 4,096 m, runtime bucket 8,192 m as a chunked world sets it):
+
+| | |
+|---|---|
+| Two crates resting 10^9 m apart in one scope, clustered | each step 0.000 mm, drift 0.000 mm, asleep, placed within 0.37 mm, simulated 9.7 km from Unity's origin |
+| The same with one origin (today) | placed 0.37 m off; a 3 m/s push moves it 0.000 m (0.100 m expected) |
+| A ship flown 16 km from one group into the other | merged, no step off by more than 0.001 mm, 8 re-poses |
+| Leaving a far planet's frame into scope space and back | worst 0.38 mm against the absolute path |
+| A lone mover at 10^6 m/s for 10 s | one cluster throughout, worst step error 0.43 mm, never more than 11 km from Unity's origin, 0.16 ms a tick with the step |
+| 3,031 root chunks (1,331 around one ship, 34 far groups of 50), 35 clusters | first pass 14 ms; unchanged pass 0.19 to 0.21 ms, no allocation; 1 % changed (the ship moves a chunk on) 4.3 ms median, 7.2 ms p95 |
+| `ScopeClusters.KeepInClaims`, 200 entities, none out | 0.04 ms |
+| Merging a 50-chunk group (5,000 colliders) into a 6,000-collider cluster | the pass 1.7 ms; the first step after, Sweep and Prune 171 to 178 ms, Automatic Box Pruning 0.46 to 0.58 ms |
 
 ## 9. Unity facts (from the spike)
 
