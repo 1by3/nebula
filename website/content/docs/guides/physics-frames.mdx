@@ -409,7 +409,11 @@ When a cluster grows into another's claim, the cluster with fewer colliders move
 
 The worker sets `PhysicsFrames.Current` to the entity's cluster around every callback it makes for an entity: `NetworkTick`, `RemoteTick`, RPC handlers, `OnOriginShifted`, spawn and despawn, and the crossing policy. Inside a callback, `frame.Root`, `frame.Scene`, `frame.PhysicsScene`, `frame.Origin` and every conversion answer for that cluster. Code that works on its own entity and things near it needs no change.
 
-A position in simulation space means something only together with the cluster it was read in. `transform.position` of something in another cluster is in that cluster's space. To relate the two, use `Offset` and `Distance` (below).
+A position in simulation space means something only together with the cluster it was read in. `transform.position` of something in another cluster is in that cluster's space.
+
+Things in different clusters are always at least `ClusterReach` apart by their raw positions. So a "near" test on raw positions gives the right answer for any radius under `ClusterReach`: `(a.position - b.position).sqrMagnitude < r * r` is true only for two things in the same cluster that really are within `r`, and false for two things in different clusters, which are not near. You need `Offset` and `Distance` (below) only for the direction to something in another cluster, or the exact distance to it.
+
+You can teleport your own entity by writing its `transform.position` inside its callback, even to a place in another cluster's region or near no cluster. After the callbacks and before the physics step, the worker checks each authoritative entity against its cluster's claim. One that has left it is moved to the cluster that owns where it now is, as `PlaceInFrame` would: it keeps its frame position, its history and its velocity, and it is in that cluster's scene for the physics step. An entity still within half the reach of its own cluster stays where it is, so ordinary movement and fast movers are not affected. `PlaceInFrame` is still the clearest way to say "move it there".
 
 ### Outside a callback
 
@@ -420,8 +424,11 @@ A manager on the worker's tick, a spawner or a tool has no current cluster. Ther
 | `frame.SimulationToLocalPrecise(position)`, `frame.SimulationToLocal(position)` | The cluster whose claim holds `position`. |
 | `frame.PhysicsSceneAt(position)` | The same cluster's physics scene. Cast rays and overlap tests from `position` there. |
 | `frame.ClusterAtSimulation(position)` | The same cluster. |
-| `frame.LocalToSimulation(frameLocal)` | The cluster with a cell within half the reach of the point. For a point near no cluster, the worker reserves a place: whatever you put at the returned position stands at the point. A reservation nothing uses is released after 4 passes. |
+| `frame.LocalToSimulation(frameLocal)` | The cluster with a cell within half the reach of the point. For a point near no cluster, the worker reserves a place: whatever you put at the returned position stands at the point. A reservation is a claim only, with no scene, until something arrives in it. A reservation nothing uses is released after 4 passes, and a frame keeps at most `PhysicsFrames.ReservationCap` (64) of them, dropping the least recently used. |
+| `frame.TryLocalToSimulation(frameLocal, out position)` | The same, but it never reserves. It returns `false` for a point near no cluster (and no current cluster), with `position` read through the frame's primary cluster. |
 | `PhysicsFrames.Convert`, `ToScope`, `FromScope`, `ConvertVelocity` | The same rules, in each frame on the way. |
+
+Use `TryLocalToSimulation` to ask about many points that may be far from everything, such as checking spawn candidates or a path, when you will only act on the ones near something. Use `LocalToSimulation` when you will put something at the point.
 
 So a manager that reads a member's `transform.position`, converts it, or casts a ray from it, is right without naming a cluster:
 
@@ -484,7 +491,7 @@ if (PhysicsFrames.Distance(guard, player) < hearingRange)
 - **Expect large origin shifts.** `OnOriginShifted` and `PhysicsFrame.Shifted` can report a delta of tens of kilometers when a cluster moves to a new claim. Move cached simulation-space positions by it, as for any shift.
 - **Don't compute with `frame.Origin`.** With several clusters it is one cluster's origin, not where the frame's content is. Use `LocalToSimulation` and `SimulationToLocalPrecise`.
 - **Keep member containers small.** Everything in a member container is one cluster. A container wider than about 4 × `ClusterReach` placed directly in the frame joins everything in it and beside it into one cluster, simulated about one origin. Put a planet's ground in as chunks or containers no wider than a few reaches, such as a [hosted chunk grid](#stream-a-planets-ground-around-players). `PhysicsFrames.LargestClusterExtent` reports the largest cluster, and the worker warns past `ClusterExtentWarning` (16 km).
-- **Outside callbacks, give a position or name a cluster.** Use the position-based calls above, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. To move a member that stays in another cluster, do it in the member's own callback, or with `Attach` or `PlaceInFrame`.
+- **Outside callbacks, give a position or name a cluster.** Use the position-based calls above, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. To move a member that stays in another cluster, do it in the member's own callback, or with `Attach` or `PlaceInFrame`. An entity written far away in its own callback moves to the right cluster before the physics step.
 
 ### The analyzer
 

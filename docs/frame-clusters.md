@@ -182,6 +182,14 @@ simulation space of the entity's cluster.** A simulation-space `Vector3` means s
 cluster it was read in. Each cluster has its own region of simulation space (D12), so two entities in different
 clusters never have nearby positions, and a member's position says which cluster it is in.
 
+Said plainly: **things in different clusters are at least `ClusterReach` apart in raw positions.** So
+`(a.position - b.position).sqrMagnitude < r * r` with `r` under `ClusterReach` gives the right answer for any two things:
+true only for two in one cluster that are within `r`, false for two in different clusters, which are not near. Only the
+direction to something in another cluster, or the exact distance to it, needs `Offset` or `Distance` (D8, 8d). A far
+position a game writes to its entity inside its callback moves the entity to the cluster that owns the place before the
+physics step (8e). To ask where a frame-local point is without reserving a place for it, use
+`TryLocalToSimulation` (8e).
+
 What does not change, because none of it is in simulation space: the wire (container-local, D24), persistence, region
 keys, the gateway's absolute records, ghosts' poses, client prediction.
 
@@ -583,7 +591,8 @@ a tick, against M2's 0.23 ms, since a frame of several clusters no longer follow
   outside the `Nebula*` names, which reported NEB0001 and NEB0003 and nothing else.
 
 Measured (`ConformanceFrameNearTests`, scenario 84): crates in two clusters 100 km apart, `Distance` 0.0000 mm from the
-exact value and `Offset`'s direction 0 rad off (their raw positions' difference is 94 km off, D12); within one cluster
+exact value and `Offset`'s direction 0 rad off (the difference of their raw positions is not their offset: each
+cluster has its own region, so it is 94 km short of the true one, while still more than the reach, D12); within one cluster
 `Offset` equals the raw difference (0.000 mm); to something outside the frame 55 km away, 0.000 mm. 1,000 calls each of
 `Offset`, `Distance` and `Near` allocate 0 bytes; `Offset` costs about 1.6 µs in the Editor. `Near(entity)` from outside
 a callback makes `Root`, `Scene`, `PhysicsScene`, `LocalToSimulation` and `SimulationToLocal` answer for the entity's
@@ -591,6 +600,52 @@ cluster, nested and restored; `Near(frame, p)` 30 km from any cluster reserves a
 its `Root` stands 0.000 mm from `p`. The warning fires once for a call site read five times, once more for each other
 site, not inside `Near`, not for reads by position or Nebula's own reads during ticks and passes, and not with one
 cluster.
+
+## 8e. As built (NEB-512, what the first game's adoption found)
+
+- **Nebula's own look-ups are quiet.** The nearest-claim warning (D12) is for game code: the public
+  `SimulationToLocal`, `SimulationToLocalPrecise`, `ClusterAtSimulation` and `PhysicsSceneAt` warn; Nebula's callers
+  use internal quiet forms (`SimulationToLocalQuiet`, `ClusterForSimulation(position)` with `warn` off). Nine internal
+  callers moved (the gateway's window through `ContainerRegistry.Overlapping` and `InRoot`, `Container.InnerLocal`,
+  `FrameInertia`, `WorkerInterest`, `NebulaChunks`, `RuntimeGrid` twice, `LocalOf`, `FromSimulation`, `PoseInSpace`),
+  found by marking the public forms obsolete-as-error and compiling. The warning's stack walk also stays silent when
+  no frame outside Nebula is on the stack. `ContainerRegistry.CollectRuntimeIn` skips a frame whose owner's box the
+  window comes nowhere near (a sphere test), so a client window 13,000 km out does not look into a planet at all.
+- **A member written out of its claim moves at once.** After the entity callbacks and `Ticked`, before the scenes
+  step, `PhysicsFrames.KeepInClaims` checks each authoritative entity in a frame with claims: one whose
+  `transform.position` is in its own cluster's claim (one look-up) is done. Otherwise, unless it is still inside a
+  member container around it (a container too large to claim more than its centre cell) or still within half the
+  reach of its own cluster's cells (an ordinary walk or a fast mover over the claim's edge: the next pass grows the
+  claim), it is placed where it now is in frame-local terms (`PoseInSpace`, exact while it still hangs under its old
+  root) with `PlaceInFrame`, so the cluster that owns the place takes it, or a reservation arrives for it. History
+  and velocity go as for any cluster change. Members that are not entities (things put in with `Attach`) are not
+  checked: they are placed by `Attach`. With no frame holding claims the check returns at once.
+- **Reservations are light.** A point near no cluster converted outside a callback reserves a claim entry only: the
+  lattice box and the mapping a cluster there will have (`Reservation`), with no cluster and no scene until something
+  arrives in it (`Arrive`: a spawn or `SetContainer` there, `ContentRootAt`, `Near(frame, point)`, a position read
+  back with `ClusterAtSimulation`). Reservations take places beyond the populated claims, so populated clusters'
+  later claims are not pushed outward, and a populated claim growing over one drops it. A frame holds at most
+  `PhysicsFrames.ReservationCap` (64); past it, the least recently used goes, and a position converted for it reads
+  through the nearest claim with the D12 warning (or through a newer reservation that took its place). A frame of one
+  cluster, or one that keeps its origin level, still reserves an empty cluster as before.
+- **`PhysicsFrame.TryLocalToSimulation(Double3, out Vector3)`** asks without reserving: true through the current
+  cluster, a cluster with a cell within half the reach, or a live reservation; false otherwise.
+
+Measured (scenario 85, `ConformanceFrameClaimsFollowupTests`; Editor, one worker):
+
+| | Before (a cluster each) | After (light) |
+|---|---|---|
+| 200 far points converted in one tick, 20 populated clusters | 98 ms | 1.0 ms |
+| Managed heap growth | about 4.8 MB | about 72 KB |
+| Clusters (scenes) made | 200 (Unity ran out of scene culling masks) | 0 |
+| Reservations live | 200 | 64 |
+| Farthest populated claim corner after 5 more places | 18.7 km (from 10.6) | 10.6 km |
+
+The claim check over 5,000 entities in 198 clusters, none out of its claim: 0.78 ms a tick in the Editor, 0 bytes,
+about half of it reading their `transform.position`. An entity written 50 km away in its `NetworkTick` is in the
+destination cluster's scene before that tick's physics step, 0.000 mm from where it was written (the write itself,
+in float 50 km out, is 0.98 mm from the target); one moved 10 m is untouched; one flying 300 m/s for 12 km from 200 m
+inside its claim's edge steps within 0.06 mm of 300 m/s every tick, its cluster's origin and claim following it.
 
 ## 9. Unity facts (from the spike)
 
