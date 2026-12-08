@@ -477,12 +477,26 @@ namespace Nebula
         public void RefreshCache()
         {
             var t = transform;
-            _worldToLocal = t.worldToLocalMatrix;
-            _localToWorld = t.localToWorldMatrix;
-            _rotation = t.rotation;
+            Vector3 lossy;
+            if (ClientScene.MayPose && ClientScene.TryScopeMatrix(t, out var scopeMatrix))
+            {
+                // A box of the scope's own space keeps its cache there when a client poses the scene about a held frame
+                // (docs/frame-clusters.md D31): the registry's hash and the wire's container-local poses are in that space.
+                _localToWorld = scopeMatrix;
+                _worldToLocal = _localToWorld.inverse;
+                _rotation = _localToWorld.rotation;
+                lossy = t.lossyScale;
+            }
+            else
+            {
+                _worldToLocal = t.worldToLocalMatrix;
+                _localToWorld = t.localToWorldMatrix;
+                _rotation = t.rotation;
+                lossy = t.lossyScale;
+            }
             _inverseRotation = Quaternion.Inverse(_rotation);
             var center = _localToWorld.MultiplyPoint3x4(Center);
-            var s = Vector3.Scale(Size, t.lossyScale);
+            var s = Vector3.Scale(Size, lossy);
             _worldBounds = new Bounds(center, new Vector3(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z)));
             _volume = _worldBounds.size.x * _worldBounds.size.y * _worldBounds.size.z;
             _axisAligned = Mathf.Abs(_rotation.w) > 0.99999f;

@@ -575,6 +575,7 @@ namespace Nebula.World
             ContainerRegistry.ShiftRuntime(InstanceId, delta);
             ContainerRegistry.RefreshCaches();
             NetworkIdentity.ShiftFrameAll(InstanceId, delta);
+            ClientScene.ShiftAnchored(InstanceId, delta);
             PhysicsFrames.EndRebase();
             // A client draws its physics frames posed at their carriers (docs/container-tree.md D11): the carriers just
             // moved, so the frames, and everything standing in them, move now (controllers still suspended), not at the

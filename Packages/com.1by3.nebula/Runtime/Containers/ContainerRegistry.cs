@@ -72,6 +72,8 @@ namespace Nebula
         private static readonly HashSet<ulong> RuntimeKeep = new HashSet<ulong>();
         private static readonly List<ulong> RuntimeScratchIds = new List<ulong>();
         private static Transform _runtimeRoot;
+        /// <summary>The object every runtime container of a scope's own space hangs under (null until the first registers).</summary>
+        internal static Transform RuntimeRoot => _runtimeRoot;
         // Runtime containers that move without being re-registered (fixed children of a carried container that has
         // no physics frame of its own) cannot live in the spatial hash: their boxes change every tick. They are few,
         // and scanned linearly like carried containers.
@@ -635,7 +637,7 @@ namespace Nebula
                 // that already has a frame (a scoped grid's, or the pin of an earlier part) keeps it.
                 if (instance != null && instance.InstanceId != 0 && !ScopeFrames.HasFrame(instance.InstanceId) && !ScopeFrames.IsShared(instance.InstanceId))
                     ScopeFrames.Pin(instance.ScopeKey, instance.InstanceId, placement.Center.X, placement.Center.Y, placement.Center.Z);
-                var root = RegisterRuntime(id, new Bounds(ToFrame(placement.Center, instance?.InstanceId ?? 0UL), placement.Size), instance, placement, fromPlacement: true);
+                var root = RegisterRuntime(id, new Bounds(ToScopeSpace(placement.Center, instance?.InstanceId ?? 0UL), placement.Size), instance, placement, fromPlacement: true);
                 if (root != null)
                 {
                     // Kept in double: a scope cluster stands it about another origin from it, exactly (docs/frame-clusters.md D28).
@@ -686,7 +688,7 @@ namespace Nebula
                 if (existing.WorldBounds != frameBounds)
                 {
                     RemoveFromHash(existing);
-                    existing.transform.position = frameBounds.center;
+                    ClientScene.PlaceContainer(existing, Double3.From(frameBounds.center));
                     existing.Size = frameBounds.size;
                     existing.RefreshCache();
                     AddToHash(existing);
@@ -771,7 +773,7 @@ namespace Nebula
             return new ContainerPlacement
             {
                 ParentId = parent != null ? parent.ContainerId : "",
-                Center = parent != null ? PhysicsFrames.PlacedCenterOf(c) : ToAbsolutePrecise(c.WorldBounds.center, c.InstanceId),
+                Center = parent != null ? PhysicsFrames.PlacedCenterOf(c) : ScopeSpaceToAbsolute(Double3.From(c.WorldBounds.center), c.InstanceId),
                 Size = c.Size,
                 Authority = c.Authority,
                 OwnPhysicsFrame = c.OwnPhysicsFrame,
@@ -957,9 +959,22 @@ namespace Nebula
         /// <summary>
         /// An absolute position, kept in double, in the frame of the scope that owns it: the origin is taken off in
         /// double and only the small remainder is narrowed to float, so a root container 10,000 km out lands exactly
-        /// where it belongs in this process's frame (<c>docs/container-tree.md</c> D5).
+        /// where it belongs in this process's frame (<c>docs/container-tree.md</c> D5). On a client holding a frame of
+        /// that scope (<see cref="ClientScene"/>, <c>docs/frame-clusters.md</c> D31) the answer is in the scene as it
+        /// stands: the scope's space seen from the held frame.
         /// </summary>
         public static Vector3 ToFrame(Double3 absolute, ulong instanceId)
+        {
+            if (ClientScene.Holding && instanceId == ClientScene.HeldScope)
+                return ClientScene.ScopeToScene(ToFramePrecise(absolute, instanceId)).ToVector3();
+            return ToScopeSpace(absolute, instanceId);
+        }
+
+        /// <summary>
+        /// <see cref="ToFrame(Double3, ulong)"/> in the scope's own space, whatever a client's scene is posed about: the space of
+        /// the scope's containers and of the wire (D31).
+        /// </summary>
+        internal static Vector3 ToScopeSpace(Double3 absolute, ulong instanceId)
         {
             var origin = OriginFor(instanceId, absolute);
             return new Vector3((float)(absolute.X + origin.X), (float)(absolute.Y + origin.Y), (float)(absolute.Z + origin.Z));
@@ -975,18 +990,24 @@ namespace Nebula
             return new Double3(absolute.X + origin.X, absolute.Y + origin.Y, absolute.Z + origin.Z);
         }
 
-        /// <summary>The inverse of <see cref="ToFrame(Double3, ulong)"/>: a frame position as an absolute one, in double.</summary>
-        public static Double3 ToAbsolutePrecise(Vector3 frame, ulong instanceId)
-        {
-            var origin = OriginAt(instanceId, Double3.From(frame));
-            return new Double3(frame.x - origin.X, frame.y - origin.Y, frame.z - origin.Z);
-        }
+        /// <summary>
+        /// The inverse of <see cref="ToFrame(Double3, ulong)"/>: a frame position as an absolute one, in double. On a client
+        /// holding a frame of that scope (D31) the position is one of the scene as it stands.
+        /// </summary>
+        public static Double3 ToAbsolutePrecise(Vector3 frame, ulong instanceId) => ToAbsolutePrecise(Double3.From(frame), instanceId);
 
         /// <summary>
         /// <see cref="ToAbsolutePrecise(Vector3, ulong)"/> for a frame position already held in double, so a position far
         /// from the frame's origin (a planet carrier's ground) is never narrowed to float on the way.
         /// </summary>
         public static Double3 ToAbsolutePrecise(Double3 frame, ulong instanceId)
+        {
+            if (ClientScene.Holding && instanceId == ClientScene.HeldScope) frame = ClientScene.SceneToScope(frame);
+            return ScopeSpaceToAbsolute(frame, instanceId);
+        }
+
+        /// <summary><see cref="ToAbsolutePrecise(Double3, ulong)"/> from the scope's own space, whatever a client's scene is posed about (D31).</summary>
+        internal static Double3 ScopeSpaceToAbsolute(Double3 frame, ulong instanceId)
         {
             var origin = OriginAt(instanceId, frame);
             return new Double3(frame.X - origin.X, frame.Y - origin.Y, frame.Z - origin.Z);
@@ -1053,12 +1074,14 @@ namespace Nebula
                 if (c == null || c.FixedParent != null || ScopeFrames.FrameIdOf(c.InstanceId) != frameId) continue;
                 // Resolve scoped grids from the container's isolation id: the public grid can unpack any id,
                 // including an ordinary instance interior's hash. Custom public bounds hooks still apply.
-                var shifted = new Bounds(c.transform.position + delta, c.WorldBounds.size);
+                // In the scope's own space: a client may have posed the box about a held frame (D31).
+                ClientScene.ScopePoseOf(c.transform, out var at, out _);
+                var shifted = new Bounds(at.ToVector3() + delta, c.WorldBounds.size);
                 var grid = c.InstanceId != 0 ? NebulaChunks.GridOf(c) : null;
-                c.transform.position = grid != null ? grid.BoundsOfId(c.RuntimeId, shifted).center
+                ClientScene.PlaceContainer(c, Double3.From(grid != null ? grid.BoundsOfId(c.RuntimeId, shifted).center
                     : c.InstanceId == 0 && RuntimeBoundsInFrame != null
                         ? RuntimeBoundsInFrame(c.RuntimeId, shifted).center
-                        : shifted.center;
+                        : shifted.center));
                 c.RefreshCache();
                 moved = true;
             }

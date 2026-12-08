@@ -171,6 +171,7 @@ namespace Nebula
             ContainerRegistry.ShiftRuntime(0UL, delta);
             ContainerRegistry.RefreshCaches();
             NetworkIdentity.ShiftFrameAll(0UL, delta);
+            ClientScene.ShiftAnchored(0UL, delta);
             // The carriers of physics frames in the public space moved with it: their motion samples follow, so the
             // next tick does not read the shift as the frames' velocity.
             PhysicsFrames.Rebase(0UL, delta);

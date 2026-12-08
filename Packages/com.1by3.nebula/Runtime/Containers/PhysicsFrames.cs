@@ -992,6 +992,29 @@ namespace Nebula
         internal Vector3 _renderScale = Vector3.one;
         internal bool _posed;
 
+        // Where the frame stands in its scope's own space, worked out by the client's pose (D31): the scene is posed from it.
+        internal Double3 _scopePosition;
+        internal Quaternion _scopeRotation = Quaternion.identity;
+        /// <summary>Where the pivot stands in the scope's own space, in double: the held frame's is the scene's origin there.</summary>
+        internal Double3 _scopePivot;
+        internal bool _scoped;
+
+        /// <summary>A frame-local point in the scope's own space, through the frame's pose there (D31).</summary>
+        internal Double3 LocalToScopePrecise(Double3 local)
+        {
+            var s = _renderScale;
+            return _scopePosition + PhysicsFrames.Rotate(_scopeRotation, new Double3(local.X * s.x, local.Y * s.y, local.Z * s.z));
+        }
+
+        /// <summary>A point of the scope's own space in frame-local coordinates (<see cref="LocalToScopePrecise"/>'s inverse).</summary>
+        internal Double3 ScopeToLocalPrecise(Double3 scope)
+        {
+            var r = _scopeRotation;
+            var local = PhysicsFrames.Rotate(new Quaternion(-r.x, -r.y, -r.z, r.w), scope - _scopePosition);
+            var s = _renderScale;
+            return new Double3(s.x != 0f ? local.X / s.x : 0.0, s.y != 0f ? local.Y / s.y : 0.0, s.z != 0f ? local.Z / s.z : 0.0);
+        }
+
         /// <summary>
         /// A frame-local point where it is drawn: <see cref="RenderPosition"/> + <see cref="RenderRotation"/> ×
         /// (<see cref="RenderScale"/> ∘ <paramref name="local"/>), composed in double, so a point 200 km from the frame's
@@ -1041,9 +1064,24 @@ namespace Nebula
             var space = Owner.Space;
             if (_samples > 0 && space != _sampleSpace) ResetMotion();
             _sampleSpace = space;
-            var position = t.position;
-            var rotation = t.rotation;
-            var precise = PrecisePosition(space, out bool inFrame);
+            Vector3 position;
+            Quaternion rotation;
+            Double3 precise;
+            bool inFrame;
+            if (space == null && PhysicsFrames.RendersFrames)
+            {
+                // A client may pose the scope's space about a held frame (D31): the carrier's motion is sampled in the scope's
+                // own space, which is fixed to the stars, not in the scene, which turns with the held frame.
+                ClientScene.ScopePoseOf(t, out precise, out rotation);
+                position = precise.ToVector3();
+                inFrame = false;
+            }
+            else
+            {
+                position = t.position;
+                rotation = t.rotation;
+                precise = PrecisePosition(space, out inFrame);
+            }
             // The same pose sampled again in the same tick (two workers sharing one registry in a test, or a client
             // rendering twice within a tick while the carrier stands still) adds nothing; reading it as a sample would
             // report the frame at rest for a tick.
@@ -1295,6 +1333,9 @@ namespace Nebula
             ContentAnchor = null;
             _drawing = false;
             SceneRenderOrigin.ResetForNewSession();
+            ClientScene.ResetForNewSession();
+            _heldNow = null;
+            _inPass = false;
             Created = null;
             Releasing = null;
             SceneFactory = null;
@@ -1313,6 +1354,7 @@ namespace Nebula
             RenderAnchor = null;
             ContentAnchor = null;
             SceneRenderOrigin.ResetAfterPlay();
+            ClientScene.ResetForNewSession();
         }
 
 #if UNITY_EDITOR
@@ -2037,15 +2079,19 @@ namespace Nebula
         internal static bool NextOrigin(PhysicsFrame frame, Double3 near, out Double3 origin) => NextOrigin(frame.Cluster, near, out origin);
 
         /// <summary><see cref="NextOrigin(PhysicsFrame, Double3, out Double3)"/> for one cluster's origin.</summary>
-        internal static bool NextOrigin(FrameCluster cluster, Double3 near, out Double3 origin)
+        internal static bool NextOrigin(FrameCluster cluster, Double3 near, out Double3 origin) =>
+            NextOrigin(cluster, near, OriginShiftThreshold, OriginShiftStep, out origin);
+
+        /// <summary><see cref="NextOrigin(FrameCluster, Double3, out Double3)"/> by another rule (a client's held frame, D31).</summary>
+        internal static bool NextOrigin(FrameCluster cluster, Double3 near, double threshold, double snap, out Double3 origin)
         {
             var frame = cluster.Frame;
             var current = cluster.Origin;
             origin = current;
             if (frame.KeepOriginLevel) near.Y = current.Y;
             var d = near - current;
-            if (Math.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z) <= OriginShiftThreshold) return false;
-            double step = Math.Max(1.0, OriginShiftStep);
+            if (Math.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z) <= threshold) return false;
+            double step = Math.Max(1.0, snap);
             origin = new Double3(Math.Round(near.X / step) * step, Math.Round(near.Y / step) * step, Math.Round(near.Z / step) * step);
             if (frame.KeepOriginLevel) origin.Y = current.Y;
             return true;
@@ -2380,7 +2426,12 @@ namespace Nebula
             if (!RendersFrames) return;
             // The draw hooks carry the scene's render origin too (SceneRenderOrigin), which a client needs with no frames.
             InstallDrawHooks();
-            if (Frames.Count == 0) return;
+            if (Frames.Count == 0)
+            {
+                // Nothing to hold: what was posed with a held frame goes back to the scope's space (D31).
+                if (ClientScene.Holding || ClientScene.Reason != ClientScene.FoldReason.NoFrames) FoldScene();
+                return;
+            }
             EndDrawing();
             // A frame held at its simulation pose since the last prediction step is drawn like any other (NEB-445).
             if (_held) Unhold(false);
@@ -2389,46 +2440,133 @@ namespace Nebula
             for (int i = 0; i < Frames.Count; i++)
                 if (Frames[i] != null && Frames[i].Owner != null) PoseOrder.Add(Frames[i]);
             PoseOrder.Sort(ByDepth);
+            // D31: hold the frame with the most content in the anchor's chain at its simulation pose, or fold. Chosen
+            // against the scene as the last pass left it; the scope's roots are read in the scope's space before anything
+            // moves, every frame's pose is worked out there (outermost first), and only then is the scene posed about the
+            // held frame, so everything is written once.
+            var anchor = ActiveRenderAnchor;
+            var held = ClientScene.Choose(PoseOrder, anchor, _simulating);
+            ClientScene.Begin(held);
+            ClientScene.Capture(held != null && held.Owner != null ? held.Owner.InstanceId : 0UL, held != null);
+            _heldNow = held;
+            _inPass = true;
+            for (int i = 0; i < PoseOrder.Count; i++) ScopePose(PoseOrder[i], follow && PoseOrder[i] != _simulating);
+            _heldNow = null;
+            _inPass = false;
+            if (held != null && held._scoped) ClientScene.Set(held, held._scopePivot, held._scopeRotation);
+            else ClientScene.Set(null, Double3.Zero, Quaternion.identity);
             for (int i = 0; i < PoseOrder.Count; i++)
-                if (PoseOrder[i] != _simulating) PoseForRender(PoseOrder[i], follow);
+                if (PoseOrder[i] != _simulating) Place(PoseOrder[i]);
+            ClientScene.PoseRoots();
+            ClientScene.UpdateLighting();
+            ClientScene.WarnUnposed(PoseOrder, anchor);
             PoseOrder.Clear();
             // Queries made while rendering (the crosshair's interaction ray) must meet the frames where they are drawn.
             Physics.SyncTransforms();
         }
 
+        /// <summary>The frame this pass is about to hold (its origin follows the anchor by the client's own rule, D31); null outside the pass.</summary>
+        private static PhysicsFrame _heldNow;
+
+        /// <summary>Whether the per-frame pass is working out the frames' poses now (<see cref="_heldNow"/> is its answer, null when it folds).</summary>
+        private static bool _inPass;
+
+        /// <summary>The client has no frame left: fold, and put what was posed with the scope back in the scope's space.</summary>
+        private static void FoldScene()
+        {
+            var none = ClientScene.Choose(PoseOrder, null, null);
+            ClientScene.Begin(none);
+            ClientScene.Capture(0UL, false);
+            ClientScene.Set(null, Double3.Zero, Quaternion.identity);
+            ClientScene.PoseRoots();
+            ClientScene.UpdateLighting();
+        }
+
         /// <summary>
-        /// Pose one frame for drawing (D11, D29). Its origin C first follows the render anchor
-        /// (<see cref="FollowAnchor"/>). The members carry C, as a worker's do, so the root stays at the identity and the
-        /// pivot alone goes to (T + R(S C), R, S), worked out in double: every offset Unity composes under the pivot is
-        /// a member's few hundred metres from C, never the frame's 200 km. The root's world pose is still (T, R) to float
-        /// precision; <see cref="PhysicsFrame.RenderPosition"/> holds it exactly.
-        /// A transform already at its pose is not written (NEB-445): any write, even of the same value, marks every
-        /// collider under it as moved, and the next <see cref="Physics.SyncTransforms"/> then rewrites all of them.
+        /// Pose one frame for drawing (D11, D29, D31) with the scene as it stands: its pose in the scope's own space first
+        /// (<see cref="ScopePose"/>), then placed in the scene (<see cref="Place"/>).
         /// </summary>
         private static void PoseForRender(PhysicsFrame frame, bool follow = true)
         {
+            ScopePose(frame, follow);
+            Place(frame);
+        }
+
+        /// <summary>
+        /// Work out where one frame stands in its scope's own space (D11, D29, D31). Its origin C first follows the render
+        /// anchor (<see cref="FollowAnchor"/>). The members carry C, as a worker's do, so the root stays at the identity and
+        /// the pivot alone goes to (T + R(S C), R, S), worked out in double: every offset Unity composes under the pivot is a
+        /// member's few hundred metres from C, never the frame's 200 km. The carrier's pose is read in the scope's space
+        /// (<see cref="ClientScene.ScopePoseOf"/>), or composed through the frame it stands in.
+        /// </summary>
+        private static void ScopePose(PhysicsFrame frame, bool follow)
+        {
             if (frame.Cluster.Root == null || frame.Owner == null) return;
             var t = frame.Owner.transform;
-            var precise = DrawnPositionOf(frame.Owner);
-            var position = precise.ToVector3();
-            var rotation = t.rotation;
-            var scale = t.lossyScale;
-            frame._renderPositionPrecise = precise;
-            frame._renderPosition = position;
-            frame._renderRotation = rotation;
-            frame._renderScale = scale;
-            frame._posed = true;
+            ScopePoseOfOwner(frame.Owner, out var precise, out var rotation);
+            frame._scopePosition = precise;
+            frame._scopeRotation = rotation;
+            // The frame about to be held is unscaled (the client folds when its carrier is scaled), and is read so: a
+            // turning carrier's lossyScale is one only to a float's noise, different each frame, which would move the
+            // scene's origin by centimetres (its 200 km origin scaled) and write the held pivot, marking everything under
+            // it as changed (D31).
+            bool held = _inPass ? frame == _heldNow : frame == ClientScene.HeldFrame;
+            frame._renderScale = held ? Vector3.one : t.lossyScale;
+            frame._scoped = true;
             if (follow) FollowAnchor(frame);
             var origin = frame.Cluster.Origin;
-            frame._pivotScene = origin == Double3.Zero ? precise : frame.LocalToRenderPrecise(origin);
+            frame._scopePivot = origin == Double3.Zero ? precise : frame.LocalToScopePrecise(origin);
+        }
+
+        /// <summary>
+        /// Put one frame in the scene from its pose in the scope's space (<see cref="ScopePose"/>): the held frame at its
+        /// simulation pose, the identity (D31); a frame of the held scope about it (<see cref="ClientScene.ScopeToScene(Double3)"/>);
+        /// any frame where it stands while the client folds. Its <see cref="PhysicsFrame.RenderPosition"/> and the
+        /// conversions through it then answer in the scene.
+        /// A transform already at its pose is not written (NEB-445): any write, even of the same value, marks every
+        /// collider under it as moved, and the next <see cref="Physics.SyncTransforms"/> then rewrites all of them.
+        /// </summary>
+        private static void Place(PhysicsFrame frame)
+        {
+            if (frame.Cluster.Root == null || frame.Owner == null || !frame._scoped) return;
+            var held = ClientScene.HeldFrame;
+            Double3 position, pivotScene;
+            Quaternion rotation;
+            if (frame == held)
+            {
+                // Its simulation pose: the root at the identity, so the carrier stands at -C, unturned (D31).
+                var o = frame.Cluster.Origin;
+                position = new Double3(-o.X, -o.Y, -o.Z);
+                rotation = Quaternion.identity;
+                pivotScene = Double3.Zero;
+            }
+            else if (held != null && frame.Owner.InstanceId == ClientScene.HeldScope)
+            {
+                position = ClientScene.ScopeToScene(frame._scopePosition);
+                rotation = ClientScene.ScopeToScene(frame._scopeRotation);
+                pivotScene = ClientScene.ScopeToScene(frame._scopePivot);
+            }
+            else
+            {
+                position = frame._scopePosition;
+                rotation = frame._scopeRotation;
+                pivotScene = frame._scopePivot;
+            }
+            if (frame == held) frame._renderScale = Vector3.one;
+            var scale = frame._renderScale;
+            frame._renderPositionPrecise = position;
+            frame._renderPosition = position.ToVector3();
+            frame._renderRotation = rotation;
+            frame._posed = true;
+            frame._pivotScene = pivotScene;
             var pivot = frame.Pivot;
             if (pivot == null || frame.Cluster.Root.parent != pivot)
             {
                 // A root someone else reparented: posed directly, at the pivot's pose.
-                SetPose(frame.Cluster.Root, frame._pivotScene.ToVector3(), rotation, scale);
+                SetPose(frame.Cluster.Root, pivotScene.ToVector3(), rotation, scale);
                 return;
             }
-            SetPose(pivot, frame._pivotScene.ToVector3(), rotation, scale);
+            SetPose(pivot, pivotScene.ToVector3(), rotation, scale);
             SetLocalPose(frame.Cluster.Root, Vector3.zero, Quaternion.identity, Vector3.one);
         }
 
@@ -2478,10 +2616,14 @@ namespace Nebula
             else if (_simulating != null && _simulating.Cluster.Root != null && IsUnder(anchor, _simulating.Cluster.Root)) return;
             else
             {
-                local = frame.RenderToLocalPrecise(Double3.From(anchor.position));
+                // The anchor stands in the scene as the last pass posed it: read in the scope's space, then in the frame (D31).
+                local = frame.ScopeToLocalPrecise(SceneToScopeOf(frame, Double3.From(anchor.position)));
                 if (!Inside(frame.Owner, local)) return;
             }
-            if (NextOrigin(frame, local, out var origin))
+            // The frame a client holds keeps its origin by the client's own rule (D31); every other by the worker's (D29).
+            bool held = _inPass ? frame == _heldNow : frame == ClientScene.HeldFrame;
+            if (held ? NextOrigin(frame.Cluster, local, ClientScene.OriginShiftThreshold, ClientScene.OriginShiftStep, out var origin)
+                     : NextOrigin(frame, local, out origin))
             {
                 ClientOriginMoves++;
                 ShiftOrigin(cluster, origin);
@@ -2506,18 +2648,29 @@ namespace Nebula
         }
 
         /// <summary>
-        /// Where <paramref name="owner"/> (a frame's carrier) is drawn. A carrier standing in another frame that is posed
-        /// for drawing (a ship on a planet) is composed in double from its frame-local pose in that frame: Unity's own
-        /// <c>position</c> would add its offset in its chunk to the chunk's offset (200 km on a planet) in float first, and
-        /// round by a centimetre, differently every frame as it moves. Anything else reads its transform.
+        /// Where <paramref name="owner"/> (a frame's carrier) stands in its scope's own space (D31). A carrier standing in
+        /// another frame (a ship on a planet) is composed in double from its frame-local pose in that frame, through that
+        /// frame's pose in the scope worked out earlier in the pass: Unity's own <c>position</c> would add its offset in its
+        /// chunk to the chunk's offset (200 km on a planet) in float first, and round by a centimetre, differently every
+        /// frame as it moves. A carrier in the scope's own space is read there (<see cref="ClientScene.ScopePoseOf"/>).
         /// </summary>
-        private static Double3 DrawnPositionOf(Container owner)
+        private static void ScopePoseOfOwner(Container owner, out Double3 position, out Quaternion rotation)
         {
             var t = owner.transform;
             var outer = owner.Space != null ? owner.Space.Frame : null;
-            if (outer == null || !outer._posed || outer == _simulating || outer.Cluster.Root == null || !IsUnder(t, outer.Cluster.Root)) return Double3.From(t.position);
-            return outer.LocalToRenderPrecise(outer.PointOf(t, Vector3.zero));
+            if (outer != null && outer._scoped && (outer != _simulating || outer == ClientScene.HeldFrame) && outer.Cluster.Root != null && IsUnder(t, outer.Cluster.Root))
+            {
+                position = outer.LocalToScopePrecise(outer.PointOf(t, Vector3.zero));
+                rotation = outer._scopeRotation * RotationIn(t, outer.Cluster.Root);
+                return;
+            }
+            if (outer != null) { t.GetPositionAndRotation(out var p, out rotation); position = Double3.From(p); return; }
+            ClientScene.ScopePoseOf(t, out position, out rotation);
         }
+
+        /// <summary>A point of the scene in the scope's own space of <paramref name="frame"/>: through the held frame when the frame is of the scope the scene is posed for.</summary>
+        private static Double3 SceneToScopeOf(PhysicsFrame frame, Double3 scene) =>
+            ClientScene.Holding && frame.Owner != null && frame.Owner.InstanceId == ClientScene.HeldScope ? ClientScene.SceneToScope(scene) : scene;
 
         /// <summary>
         /// <paramref name="local"/>, a point in <paramref name="t"/>'s local coordinates, in <paramref name="root"/>'s, composed in
@@ -2533,6 +2686,31 @@ namespace Nebula
                 p = Rotate(x.localRotation, new Double3(p.X * s.x, p.Y * s.y, p.Z * s.z)) + x.localPosition;
             }
             return p;
+        }
+
+        /// <summary>
+        /// <paramref name="t"/>'s rotation in <paramref name="root"/>'s local coordinates, composed in double from the local
+        /// rotations in between: the same wherever the root stands. Read through the scene (<c>Inverse(root.rotation) *
+        /// t.rotation</c>) it carries a float's noise that changes whenever either is written again, which a frame's
+        /// 200 km origin turns into centimetres (D31).
+        /// </summary>
+        internal static Quaternion RotationIn(Transform t, Transform root)
+        {
+            double w = 1, x = 0, y = 0, z = 0;
+            int hops = 0;
+            for (var p = t; p != null && p != root && hops < 256; p = p.parent, hops++)
+            {
+                var q = p.localRotation;
+                // q * (w, x, y, z), in double.
+                double nw = q.w * w - q.x * x - q.y * y - q.z * z;
+                double nx = q.w * x + q.x * w + q.y * z - q.z * y;
+                double ny = q.w * y - q.x * z + q.y * w + q.z * x;
+                double nz = q.w * z + q.x * y - q.y * x + q.z * w;
+                w = nw; x = nx; y = ny; z = nz;
+            }
+            double m = Math.Sqrt(w * w + x * x + y * y + z * z);
+            if (m < 1e-12) return Quaternion.identity;
+            return new Quaternion((float)(x / m), (float)(y / m), (float)(z / m), (float)(w / m));
         }
 
         /// <summary>The inverse of <see cref="PointIn"/>: <paramref name="inRoot"/>, a point in <paramref name="root"/>'s local coordinates, in <paramref name="t"/>'s.</summary>
@@ -2701,7 +2879,9 @@ namespace Nebula
             }
             else SetPose(frame.Cluster.Root, Vector3.zero, Quaternion.identity, Vector3.one);
             // At the simulation pose already, so the shift's own sync is the step's.
-            if (predicted != null && frame.UseRenderOrigin && NextOrigin(frame, LocalPositionIn(frame, predicted), out var origin))
+            if (predicted != null && frame.UseRenderOrigin && (frame == ClientScene.HeldFrame
+                    ? NextOrigin(frame.Cluster, LocalPositionIn(frame, predicted), ClientScene.OriginShiftThreshold, ClientScene.OriginShiftStep, out var origin)
+                    : NextOrigin(frame, LocalPositionIn(frame, predicted), out origin)))
             {
                 ClientOriginMoves++;
                 ShiftOrigin(frame.Cluster, origin);

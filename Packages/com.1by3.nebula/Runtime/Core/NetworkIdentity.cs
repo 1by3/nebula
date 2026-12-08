@@ -844,7 +844,8 @@ namespace Nebula
             }
             // Not under its container (a scene entity, or in no container): through the space's simulated or drawn pose.
             var frameOfSpace = space != null ? space.Frame : null;
-            if (frameOfSpace == null) t.SetPositionAndRotation(position.ToVector3(), rotation);
+            // In the scope's own space: a position converted through the carriers, which stand in the scene (D31).
+            if (frameOfSpace == null) ClientScene.PlaceEntityInScene(this, position.ToVector3(), rotation);
             else if (PhysicsFrames.InSimulationPose(space)) t.SetPositionAndRotation(frameOfSpace.LocalToSimulation(position.ToVector3()), rotation);
             else t.SetPositionAndRotation(frameOfSpace.LocalToRenderPrecise(position).ToVector3(), frameOfSpace.LocalToRender(rotation));
         }
@@ -861,8 +862,11 @@ namespace Nebula
             {
                 position = PhysicsFrames.FromScope(position, space);
                 rotation = PhysicsFrames.Convert(rotation, null, space);
+                transform.SetPositionAndRotation(position, rotation);
+                return;
             }
-            transform.SetPositionAndRotation(position, rotation);
+            // A pose of the scope's own space: into the scene a client poses about a held frame (D31).
+            ClientScene.PlaceEntity(this, Double3.From(position), rotation);
         }
         /// <summary>Wire index of the current container (<see cref="ContainerRef.DynamicIndex"/> inside a dynamic one, <see cref="ushort.MaxValue"/> in none). Prefer <see cref="ContainerRef"/>.</summary>
         public ushort ContainerIndex => Container != null ? Container.Index : ushort.MaxValue;
@@ -1319,7 +1323,7 @@ namespace Nebula
                 if (e == null) continue;
                 if (e.Space == frame && PhysicsFrames.SimulationClusterOf(e) == cluster)
                 {
-                    if (e.Container == null && !e.IsSceneEntity) e.transform.position += delta;
+                    if (e.Container == null && !e.IsSceneEntity) ClientScene.Shift(e.transform, delta);
                     e._history?.Shift(delta, frame, cluster, untagged: true);
                     e.Interpolator?.Shift(delta);
                     e.RaiseOriginShifted(delta);
@@ -1385,7 +1389,7 @@ namespace Nebula
         internal void ShiftFrame(Vector3 delta, Container space)
         {
             // A scene entity was moved with its scene's roots by the streamer, a contained one with its container.
-            if (Container == null && !IsSceneEntity) transform.position += delta;
+            if (Container == null && !IsSceneEntity) ClientScene.Shift(transform, delta);
             _history?.Shift(delta, space);
             Interpolator?.Shift(delta);
             RaiseOriginShifted(delta);
@@ -2457,11 +2461,13 @@ namespace Nebula
                     t.localRotation = localRotation;
                 }
                 else if (root != container.transform) t.SetPositionAndRotation(root.TransformPoint(container.Frame.ToMember(localPosition)), root.rotation * localRotation);
+                // A box of the scope's own space keeps its cache there (D31): the pose goes into the scene from there.
+                else if (container.Space == null) ClientScene.PlaceEntity(this, Double3.From(container.ToWorld(localPosition)), container.Rotation * localRotation);
                 else t.SetPositionAndRotation(container.ToWorld(localPosition), container.Rotation * localRotation);
             }
             else
             {
-                transform.SetPositionAndRotation(localPosition, localRotation);
+                ClientScene.PlaceEntity(this, Double3.From(localPosition), localRotation);
             }
         }
 

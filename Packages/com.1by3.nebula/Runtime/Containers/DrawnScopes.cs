@@ -61,6 +61,28 @@ namespace Nebula
             get { Ensure(); return Set; }
         }
 
+        /// <summary>
+        /// Whether drawing poses anything of another scope (a scope seen through a portal, an instance with a pose): a client
+        /// that would hold a frame folds instead (<c>docs/frame-clusters.md</c> D31).
+        /// </summary>
+        internal static bool PosesOtherScopes
+        {
+            get
+            {
+                Ensure();
+                if (Set.Count <= 1 && _anchor == InstanceScenes.View) return false;
+                if (_anchor != InstanceScenes.View) return true;
+                BuildMaps();
+                for (int i = 0; i < Set.Count; i++)
+                {
+                    ulong scope = Set[i];
+                    if (scope == _anchor || !Maps.TryGetValue(scope, out var map)) continue;
+                    if (!ScopePose.From(in map, _anchor).IsIdentity) return true;
+                }
+                return false;
+            }
+        }
+
         /// <summary>Whether this client looks through an open link into the scope (it is drawn without a <see cref="InstanceScenes.KeepDrawn"/> request).</summary>
         internal static bool IsObserved(ulong scope) => _observed.Count > 0 && _observed.Contains(scope);
 
