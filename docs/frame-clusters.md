@@ -365,6 +365,7 @@ every cluster with a body steps every tick.
 | M4 | The game adopts it; scale check | the game's two-player precision test repeated; 200 scattered bots on one worker within tick budget |
 | M5 | Clusters for a scope's own space | a scenario: two bodies 10^9 m apart in one scope on one worker |
 | M6 | The client holds its frame as D1 does, and the draw-time child shift goes (done, §8i, D29) | scenario 49 passes without `ShiftChildrenWhileDrawing` |
+| M7 | The client holds the lead camera's frame at its simulation pose and poses the world about it (done, §8k, D31) | scenario 91; `FrameDrawCostTests` writes nothing under a held root on foot |
 
 ## 8a. As built (M1, NEB-504)
 
@@ -1105,6 +1106,172 @@ m/s and thrusting at 15 m/s^2, 300 ticks: worst step 0.057 mm, its crate asleep 
 its own. Two ships on opposite sides of Tessera at once: 0.060 and 0.239 mm, both crates asleep. Out of Tessera's frame
 and back at 200 m/s: 0.021 mm. Across 1.22 x 10^8 m to Doormat at up to 24,383 km/s (406 km a tick), every fast step
 within 0.59 of a float's grain where it was taken, then 20 km at 3 km/s and into Doormat's frame: worst 0.73 mm.
+
+## 8k. The client holds the lead camera's frame and poses the world about it (NEB-519 phase 2)
+
+**Why.** After M6 (D29) nothing under a frame moved while cameras drew, but a turning planet still cost a write a
+frame: its pivot carried the carrier's turn, so every transform under the root changed its world pose, and Unity
+synced and re-culled the planet's whole hierarchy each frame. D31 turns the problem around: the frame the player
+stands in stays still and the rest of the world turns about it.
+
+**D31 A rendering client holds one frame at its simulation pose for good, and the scene is that frame's simulation
+space.** Decided with the operator's answer to HVR-2250 (option b: scope roots posed persistently, a marker for the
+game's own objects, an unmarked root warned about once and otherwise left as it was).
+
+- *The held frame H.* Of the frames in the render anchor's chain (the frame whose root it is under, that frame's
+  carrier's frame, and so on), the one with the most transforms under its root (`hierarchyCount`); the one held keeps
+  its place unless another has twice as many. Its pivot and root stay at the identity, its members about its own
+  floating origin, exactly as a worker simulates them (D1, D29): nothing under H's root is written to draw, predict or
+  turn it.
+- *The scene and the scope's space.* Call the scope's own space f (the space of the scope's containers and the wire:
+  what the client's scene was before D31) and the scene S. P maps S into f: f = T + R s, with (T, R) H's pivot pose
+  in f, worked out in double as before (`LocalToRenderPrecise`, composed through an outer frame).
+  `ClientScene.SceneToScope` and `ScopeToScene` (points, rotations, directions) convert;
+  `ClientScene.SceneOriginInScope` and `SceneRotationInScope` are T and R.
+- *What Nebula poses, once a frame, in `PhysicsFrames.PoseForRender`:* every other frame's pivot at P^-1 times its
+  carrier's pose in f; the scope's posed roots at P^-1 times their f pose. Posed roots are the replicas of the held scope
+  that stand at the top of the scene in its own space (not predicted here, not a scene entity), the scope's runtime
+  containers at the top of the registry's tree (a chunk; what hangs under it goes with it), and every enabled
+  `ScopeAnchored` object. Each root's f pose is kept in double (`ClientScene`), so the scene is written from double
+  and never accumulates. A write to a posed root by anyone else (a game teleporting a replica) is taken as a scene
+  pose and converted into f on the next pass.
+- *The poses hold all frame long.* They are written in the client's update after interpolation (`NebulaClient`, as
+  before) and left in place: `Update`, `LateUpdate`, `FixedUpdate`, physics queries and drawing read the same scene,
+  and no Nebula API returns a pose that is only true while cameras draw. `ContainerRegistry.ToFrame(Double3, id)` and
+  `ToAbsolutePrecise` answer in the scene for the held scope; `PhysicsFrames.Near`, `Offset` and `Distance`,
+  `PhysicsFrame.LocalToRenderPrecise` and `RenderToLocalPrecise` answer in the scene for every frame.
+- *Nebula's own placement stays in f.* What the wire carries, what interpolation and the registry compute, and what a
+  container caches (its world matrix, through `ClientScene.TryScopeMatrix`) are in f; Nebula converts at the
+  transform. `NetworkIdentity.SetScopePose`, `SetFramePose` and `SetLocalPose` go through `ClientScene.PlaceEntity` (an
+  f pose) or `PlaceEntityInScene` (a pose converted through the carriers, which stand in the scene).
+- *`ScopeAnchored`.* A game's object authored in the scope's space (a sun light, a sky dome, a far planet's impostor)
+  takes the component and is posed with the scope: on enable its transform is read as its f pose, `SetScopePose`
+  moves it in f, and a later direct transform write is taken as a scene pose. A scope shift moves its f pose with the
+  scope (Nebula does it; the game no longer moves it in `OnOriginShifted`), so it never moves in the scene for a
+  shift. Disabling it puts it back at its f pose.
+- *An unmarked root.* A top-level object of a loaded scene (not a frame's scene) with a renderer or a light that
+  nothing poses (no `ScopeAnchored`, not an entity or container, not a camera rig or canvas, not the anchor's own
+  root) keeps its transform, which is now about the held frame rather than where it was in the scope. The client
+  warns once per object, by name, at most one scan a second (`ClientScene.WarnUnposed`).
+- *The held frame's origin.* On a client H's origin follows the render anchor by its own rule:
+  `ClientScene.OriginShiftThreshold` (1,024 m) and `OriginShiftStep` (512 m), tunable; the worker's statics
+  (`PhysicsFrames.OriginShiftThreshold` and its step) are untouched, and the client keeps them for every other frame.
+  A move writes H's members (as D29), raises `PhysicsFrame.Shifted` once, and changes T, so everything posed about H
+  moves with it in the same pass: no tear. The ping-pong guard of 8i (f9ab90ca, one move a frame per frame) holds.
+- *Scope shifts while holding.* `NetworkBehaviour.OnOriginShifted` is raised as before, with the same delta, for the
+  same entities: their scope coordinates moved. The posed roots' and anchored objects' f poses move by the delta
+  (`ClientScene.Shift`, `ShiftAnchored`) and T moves with H's carrier, so nothing moves in the scene. `Shifted` on
+  the held frame is not raised for it (its origin did not move).
+
+**When each path runs.** Every pose counts on exactly one path: `ClientScene.HeldPoses` or
+`ClientScene.FoldedPoses`, the folded ones by reason (`FoldedPosesFor(reason)`; the last in `ClientScene.Reason`).
+The client *folds*, posing as M6 did (each frame's pivot at its carrier's pose, the scope's space the scene; the
+scope's posed roots are written back at their f poses once and are no longer posed), when:
+
+| Reason | When | Why not hold |
+|---|---|---|
+| `NoFrames` | the client has no physics frame | nothing to hold |
+| `NoAnchor` | `PhysicsFrames.RenderAnchor` (or the content anchor) is null | no lead camera to keep still |
+| `OpenSpace` | the anchor is under no frame's root | the anchor is in f, and f is the scene already |
+| `PredictsInScopeSpace` | the client predicts an entity of the held scope standing in f (a ship it pilots, its pawn on a space walk) | its prediction would run in a turning scene |
+| `Portals` | `DrawnScopes` poses another scope through a portal | the portal model draws other scopes about the viewer's scope space (`docs/portals.md` D41) |
+| `Scaled` | H's carrier is scaled | the scene would be scaled |
+| `FastMotion` | the anchor's speed through H (smoothed over 0.25 s) is over `OriginShiftThreshold / FastMotionSeconds` (512 m/s by default); it holds again under half that, and a jump over the threshold in one frame is a teleport, not speed | H's origin would move, and write every member, more often than every 2 s |
+| `Forced` | tests (`ClientScene.ForceFolded`, internal) | scenario 49 pins the folded model |
+| `NotRendering` | a worker or gateway, or before the first pose | never holds |
+
+There is no opt-in for the old model besides these. A change of H (planet to ship), or between holding and folding,
+is one pass: the frames' and roots' f poses are all known in double, so the pass writes them about the new scene and
+nothing near the camera jumps (scenario 91 (b)).
+
+**Prediction.** A predicted step runs in the server's pose: `BeginSimulation` puts the simulated frame's pivot at the
+identity. For H that is where it is already: no write. A predicted entity in another frame (a ship whose frame is not
+H, standing on a held planet) still moves that frame's pivot to the identity and back, as M6 did: two pivot writes and
+that frame's hierarchy synced twice per step, nothing of H's. A frame's members are in its own physics scene, so that
+frame standing at the identity over H's ground for the step touches nothing of H. An entity predicted in f folds
+(`PredictsInScopeSpace`).
+
+**Lighting.**
+
+- *Ambient probe.* While holding, `RenderSettings.ambientProbe` is the game's probe (taken as lit in f) turned by
+  R^-1, fitted again once the scene has turned `AmbientProbeStepDegrees` (0.05 degrees) since the last fit; folding
+  restores the game's probe, unless the game set another since. The turn is a least-squares fit of the order-2
+  harmonics over 26 directions (`ClientScene.Rotate`), exact for the probe's band limit. `RotateAmbientProbe = false`
+  leaves the probe alone. A game that sets the probe while holding sets it in f, as before.
+- *Reflections.* Not touched by default. `ReflectionRefreshDegrees` (0, off) raises `ReflectionRefreshDue(turn)`
+  once the scene has turned that far since the last time, with the accumulated turn in degrees, for a game that
+  wants to render its reflection probe again.
+- *Shadows.* Nothing to do: the sun light is a `ScopeAnchored` object, so its direction turns in the scene as the
+  planet turns. Cascades follow the camera as always, and the shadow map is rendered every frame either way.
+
+**What a game must do.** Mark its sun, sky and far objects `ScopeAnchored` and stop moving them in
+`OnOriginShifted`; set the ambient probe in the scope's space (or turn `RotateAmbientProbe` off); write a replica's
+pose through Nebula, or know that a transform write is a scene pose; convert positions it keeps in the scope's space
+with `ClientScene.SceneToScope` and `ScopeToScene` before comparing them with a transform. Nothing on the wire, in
+what is saved, or in the protocol changed.
+
+**Limits.**
+
+- Only the lead camera is near Unity's origin. A second camera far from it (a mast camera 30 km across the planet)
+  sees a consistent scene, to a float's step at its distance from the anchor, as any camera far from the origin did
+  before.
+- `ContainerRegistry.Find` and `Resolve`, and the `Bounds` forms of `ToFrame` and `ToAbsolute`, take and answer
+  scope-space (f) points, as the registry's boxes are in f; convert with `ClientScene.SceneToScope` first.
+- Authored cell scenes of the public world (`NebulaWorld`'s streamer) and baked containers are not posed: they keep
+  their f transforms and are warned about if drawn. A game that holds frames over a streamed world should put those in
+  a frame or mark their roots.
+- A non-root `NetworkTransform` that syncs in world space on a replica in f interpolates in the scene, which turns
+  slowly under it.
+- A replica the game parents under another object is not a posed root: it goes where its parent goes.
+- A turning frame that is not held (the planet, seen from a ship flying off it) is drawn through its carrier's
+  rotation, a float from the wire: 205 km from its centre the rotation's grain is a few centimetres from one frame to
+  the next, as it was for every frame before D31. Holding the frame the camera is in keeps that grain away from what
+  is near the camera.
+- A client crossing (an entity changing container on a client) keeps its world pose through Unity's float
+  re-parenting about the new box: when that box stands a kilometre off in the scene, a millimetre or so (1.4 mm at
+  972 m in scenario 91), as before D31.
+
+**Analyzer.** No new NEB rule. What D31 asks of a game (mark an object, convert a stored scope-space position) is
+not visible in source: whether a root is drawn in the held scope, and whether a stored position means f or the scene,
+are runtime facts. The once-per-object warning and the counters cover them; NEB0003 to NEB0005 and NEB0007 still apply.
+
+**Measured.** `FrameDrawCostTests` (a town in the planet's frame, a pawn walking in it, one prediction step, the pose,
+a render and the sync after, median of the run; the "today" rows are the folded model, forced):
+
+| | x1 (16,700 transforms) | x4 (66,800 transforms) |
+|---|---|---|
+| Nothing moving (the floor) | 0.986 ms | 2.596 ms |
+| Today, planet turning | 3.340 ms, 16,702 changed under the root a frame | 11.674 ms, 66,802 changed |
+| Today, planet still | 3.008 ms, 16,702 changed | 10.426 ms, 66,802 changed |
+| D31 held, still | 0.973 ms, **0** changed | 2.554 ms, **0** changed |
+| D31 held, turning | 0.938 ms, **0** changed | 2.554 ms, **0** changed |
+
+On foot, the held frame does no transform write below its root, turning or not (the target; measured 0 at both
+sizes), and its frame costs what a frame with nothing moving costs. What still moves a frame: the held frame's own
+origin moving (once per kilometre the camera travels, every member written once: 1.9 ms at x1, 10.2 ms at x4, as
+under D29), other frames' pivots (one transform each, once a frame, while they move about the held one), the scope's
+posed roots (one write each, only when their scene pose changed), and a prediction step in a frame that is not held
+(two pivot writes). Three float traps were found on the way and fixed: a turning carrier's `lossyScale` (one to 1e-7,
+different each frame) wrote the held pivot's scale and moved T by centimetres, so the held frame is read unscaled;
+a descendant's rotation read through scene rotations, and a posed root's `lossyScale`, carried the same noise into
+scope-space poses 200 km out, so they are composed from local poses (`PhysicsFrames.RotationIn`,
+`ClientScene.RootScale`).
+
+Scenario 91 (`ConformanceHeldFrameTests`): a day of a planet turning under a player on its ground, in 360 steps: the
+pivot at the identity and nothing under the root written at every step; the sun's direction off the double truth by
+3.0e-7 rad and a second planet's by 3.0e-7 rad; the ambient probe within 1.4e-6 of the probe lit from the turned
+sun (and exact to 1e-4 for an arbitrary turn). Planet, ship, open space: held planet@1, ship@121, folded
+(OpenSpace)@180; what stands in the ship moves at most 0.031 mm a frame against the camera across both changes; the
+planet's rock, against its double truth from the same float inputs, at most 0.132 mm, held or not (drawn through
+the planet's float turn once the planet is not held it steps by up to 83 mm a frame, the grain above); the pawn
+stepping out of the ship into open space lands 1.4 mm from where it stood, Unity's float re-parenting under a chunk
+972 m away (a limit, as before D31). A pawn walking 1.5 km on a held planet: the origin moved once, by 1,024 m on
+the 512 m grid, `Shifted` raised once, no tear and no correction (0.000 mm). A mast camera 3.9 km from the scene's
+origin sees a post 1.1 mm off its truth, a hull camera 30 km away 2.1 mm (float at their distance). A scope shift of
+(-65,536, 0, 32,768) m: `OnOriginShifted` raised once with that delta, scope poses moved by it exactly, nothing in the
+scene moved (0.000 mm), the held frame's origin untouched. The folds: `NoAnchor`, `OpenSpace` and `FastMotion` (600
+m/s) each counted, held again once it slows, every pose counted on one path. An unmarked drawn root is warned about
+once; a marked one is not. Scenario 49 runs the folded model (`ForceFolded`) and is unchanged.
 
 ## 9. Unity facts (from the spike)
 

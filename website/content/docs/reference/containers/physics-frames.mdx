@@ -292,7 +292,7 @@ Whether `space`'s frame root is at its simulation pose right now (the identity l
 public static void PoseForRender();
 ```
 
-Client: put every frame at its world pose, outermost frames first, so the camera sees one world. Called by [`NebulaClient`](/docs/reference/client/nebula-client) every rendered frame after remote entities were interpolated, and after every origin shift of the scope (`RuntimeGrid.ShiftOrigin`, `RuntimeGrid.ShiftOriginTo`), so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation pose. Each frame's origin first follows the render anchor ([`RenderAnchor`](#renderanchor), D29).
+Client: put every frame at its world pose, outermost frames first, so the camera sees one world. Called by [`NebulaClient`](/docs/reference/client/nebula-client) every rendered frame after remote entities were interpolated, and after every origin shift of the scope (`RuntimeGrid.ShiftOrigin`, `RuntimeGrid.ShiftOriginTo`), so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation pose. Each frame's origin first follows the render anchor ([`RenderAnchor`](#renderanchor), D29), except right after a prediction step or a scope shift moved it, when the anchor (a camera placed in `LateUpdate`) may not have caught up: the origin moves at most once a frame (NEB-519).
 
 ### BeginSimulation [#beginsimulation]
 

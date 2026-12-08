@@ -335,6 +335,17 @@ Unity stores every object's position in scene coordinates, and a float is about 
 
 To keep one frame's origin at its own centre on the client, set `frame.UseRenderOrigin = false`: what stands far from the centre is then drawn and predicted with a float's spacing at that distance. `PhysicsFrames.ShiftChildrenWhileDrawing`, `RenderOriginThreshold` and `RenderOriginStep` are obsolete and do nothing. A predicted pawn always simulates in the same layout as on its worker, about the client's origin.
 
+### Hold the player's frame still and turn the sky
+
+Turning a planet's frame for drawing still changes the world pose of everything in it, every frame, and Unity pays to sync and cull all of it again. So a client holds one frame still instead: the frame with the most content around the camera (the planet the player walks on, or the ship the player stands in) stays at its simulation pose, and the scene is that frame's own space. Nothing in it is written to draw it, predict in it or turn it. Nebula poses the rest of the world about it once a frame: every other frame, the replicas and chunks standing in the scope's own space, and every object with a `ScopeAnchored` component. As the planet turns under the player, the sun and the sky turn instead.
+
+- Add `ScopeAnchored` to your sun light, sky dome and far planets, and author them in the scope's space as before. Nebula poses them about the held frame and moves them with a scope shift, so don't move them yourself in `OnOriginShifted`. Move one with `SetScopePose(position, rotation)`; a direct transform write is taken as a pose in the scene.
+- Nebula turns `RenderSettings.ambientProbe` with the scope, so set the probe as lit in the scope's space. Turn this off with `ClientScene.RotateAmbientProbe = false`. To render a reflection probe again after the sky has turned, set `ClientScene.ReflectionRefreshDegrees` and handle `ClientScene.ReflectionRefreshDue`.
+- Positions read from transforms are in the scene, and every Nebula conversion (`ContainerRegistry.ToFrame`, `ToAbsolutePrecise`, `PhysicsFrames.Offset`, `LocalToRenderPrecise`) answers in the scene. A position your game keeps in the scope's space converts with `ClientScene.SceneToScope` and `ClientScene.ScopeToScene`. `ContainerRegistry.Find` and `Resolve`, and the `Bounds` forms of `ToFrame` and `ToAbsolute`, take and return scope-space values.
+- A drawn top-level object that nothing poses keeps its transform, which now stands about the held frame. Nebula warns about each one once, by name. Mark it `ScopeAnchored`, or put it in a frame.
+
+The client falls back to posing each frame where it stands when no frame can be held: with no render anchor, with the anchor in open space, while it predicts something in the scope's own space (a ship it pilots), while it draws portals, for a scaled carrier, or while the anchor moves through the frame faster than 512 m/s. `ClientScene.Reason` says which, and `ClientScene.HeldPoses` and `FoldedPoses` count each path. The held frame's origin follows the camera by `ClientScene.OriginShiftThreshold` (1,024 m) and `OriginShiftStep` (512 m).
+
 ## Stream a planet's ground around players
 
 Instead of leasing a planet's areas yourself, you can host a chunk grid in the planet: its chunks are leased runtime children of the planet's container, laid out in the planet's own coordinates, and each worker leases them around the players it simulates on or near the planet.
