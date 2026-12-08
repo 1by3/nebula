@@ -338,6 +338,8 @@ namespace Nebula
             }
             var near = ClusterNear(frame, cells, own);
             if (near != null) return near;
+            for (int k = 0; k < cells.Count; k++)
+                if (frame.Reservations.Count > 0 && frame.ReservedPlaces.TryGetValue(cells[k], out var reserved)) return Arrive(frame, reserved);
             // A member alone in its cluster stays there: its cluster follows it.
             if (alone) return own;
             FrameCluster empty = null;

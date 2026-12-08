@@ -1510,6 +1510,9 @@ namespace Nebula
                 RaiseTicked(tick, dt);
                 ProfTicked.End();
             }
+            // An entity a callback moved out of its cluster's claim goes to the cluster that owns where it now is, before
+            // the scenes step (docs/frame-clusters.md §8e).
+            PhysicsFrames.KeepInClaims(_authoritative);
             ProfSimulate.End();
             ProfFrameSim.Begin();
             // Proxies across portals are posed before the scenes step (docs/portals.md D26), so contacts get their velocity.

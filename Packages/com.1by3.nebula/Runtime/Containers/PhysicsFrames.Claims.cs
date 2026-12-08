@@ -25,10 +25,16 @@ namespace Nebula
         // ---- lookups
 
         /// <summary>The cluster whose claim holds <paramref name="position"/>, else the nearest claim's (with a warning once per call site).</summary>
-        internal static FrameCluster ClaimHolding(PhysicsFrame frame, Vector3 position)
+        internal static FrameCluster ClaimHolding(PhysicsFrame frame, Vector3 position, bool warn = false, bool arrive = false)
         {
             var p = Double3.From(position);
-            if (frame.ClaimCells.TryGetValue(CellOf(p, frame.ClaimUnit), out var c)) return c;
+            var cell = CellOf(p, frame.ClaimUnit);
+            if (frame.ClaimCells.TryGetValue(cell, out var c)) return c;
+            if (frame.ReservedClaims.TryGetValue(cell, out var r))
+            {
+                if (arrive) return Arrive(frame, r);
+                Touch(frame, r);
+            }
             FrameCluster best = null;
             double bestDistance = double.MaxValue;
             var clusters = frame.Clusters;
@@ -40,7 +46,8 @@ namespace Nebula
                 if (d < bestDistance) { bestDistance = d; best = k; }
             }
             if (best == null) return frame.Primary;
-            WarnOnce($"{frame}: the simulation-space position {position} is in no cluster's region, read in the nearest cluster's ({frame.IndexOfCluster(best)}). Convert positions of things outside the frame's clusters inside a callback for an entity, or through FrameCluster (docs/frame-clusters.md D12).");
+            if (!warn) return best;
+            WarnOnce($"{frame}: the simulation-space position {position} is in no cluster's region, read in the nearest cluster's ({frame.IndexOfCluster(best)}). Convert positions of things outside the frame's clusters inside a callback for an entity, or through FrameCluster (docs/frame-clusters.md D12).", false);
             return best;
         }
 
@@ -52,9 +59,201 @@ namespace Nebula
         {
             var near = ClusterWithin(frame, local);
             if (near != null) return near;
+            if (ReservedFor(frame, local, out var r)) return Arrive(frame, r);
             var clusters = frame.Clusters;
             if (clusters.Count == 1 && (clusters[0].Root == null || clusters[0].Root.childCount == 0)) return clusters[0];
             return Reserve(frame, local);
+        }
+
+        // ---- light reservations (docs/frame-clusters.md 8e)
+
+        /// <summary>
+        /// A place reserved for a frame-local point near no cluster: a claim and the mapping a cluster there will have,
+        /// but no cluster and no scene until something arrives (<see cref="Arrive"/>).
+        /// </summary>
+        internal sealed class Reservation
+        {
+            /// <summary>The cluster-grid cell of the place.</summary>
+            internal Vector3Int Cell;
+            internal Vector3Int ClaimLo, ClaimSize;
+            /// <summary>The cluster's <see cref="FrameCluster.MemberOrigin"/> once it is made.</summary>
+            internal Double3 MemberOrigin;
+            internal long LastUsed;
+            internal int PassesLeft;
+        }
+
+        /// <summary>
+        /// The most reservations a frame holds at once (<see cref="PhysicsFrame.LocalToSimulation(Double3)"/> for points
+        /// near no cluster). Past it, the least recently used one goes, and a position converted for it is then read
+        /// through the nearest claim, with the warning for a position in no cluster's region. 64 by default.
+        /// </summary>
+        public static int ReservationCap = 64;
+
+        private static readonly Stack<Reservation> _reservationPool = new Stack<Reservation>();
+
+        /// <summary>The offset of simulation space from frame-local for a light reservation: a worker's root is at the identity.</summary>
+        internal static Double3 OffsetOf(Reservation r) => new Double3(-r.MemberOrigin.X, -r.MemberOrigin.Y, -r.MemberOrigin.Z);
+
+        /// <summary>The live reservation whose place is <paramref name="local"/>'s cluster-grid cell.</summary>
+        internal static bool ReservedFor(PhysicsFrame frame, Double3 local, out Reservation r)
+        {
+            r = null;
+            if (frame.Reservations.Count == 0) return false;
+            if (!frame.ReservedPlaces.TryGetValue(CellOf(local, ReachOf(frame)), out r)) return false;
+            Touch(frame, r);
+            return true;
+        }
+
+        /// <summary>The live reservation whose claim holds a simulation-space position.</summary>
+        internal static bool ReservationHolding(PhysicsFrame frame, Vector3 position, out Reservation r)
+        {
+            r = null;
+            if (frame.Reservations.Count == 0) return false;
+            var cell = CellOf(Double3.From(position), frame.ClaimUnit);
+            if (frame.ClaimCells.ContainsKey(cell)) return false;
+            if (!frame.ReservedClaims.TryGetValue(cell, out r)) return false;
+            Touch(frame, r);
+            return true;
+        }
+
+        private static void Touch(PhysicsFrame frame, Reservation r)
+        {
+            r.LastUsed = ++frame.ReservationClock;
+            r.PassesLeft = ReservedPasses;
+        }
+
+        /// <summary>Off: every reservation is a cluster with its scene, as before NEB-512 (for tests measuring the difference).</summary>
+        internal static bool LightReservations = true;
+
+        /// <summary>
+        /// The offset for a frame-local point near no cluster and no reservation, reserving a place for it: a light
+        /// reservation once the frame has claims, else (a frame of one cluster, or one that keeps its origin level) an
+        /// empty cluster as before.
+        /// </summary>
+        internal static Double3 OffsetForPlace(PhysicsFrame frame, Double3 local)
+        {
+            if (!LightReservations || frame.ClaimUnit <= 0.0 || frame.KeepOriginLevel || frame.ClaimUnit != ReachOf(frame)) return frame.OffsetOf(Reserve(frame, local));
+            return OffsetOf(ReserveLight(frame, local));
+        }
+
+        private static readonly List<Reservation> _droppedScratch = new List<Reservation>();
+
+        /// <summary>A light reservation for <paramref name="local"/>'s cell, from the places beyond the populated claims.</summary>
+        private static Reservation ReserveLight(PhysicsFrame frame, Double3 local)
+        {
+            double reach = ReachOf(frame);
+            var cell = CellOf(local, reach);
+            if (frame.Reservations.Count >= Math.Max(1, ReservationCap))
+            {
+                Reservation oldest = null;
+                for (int i = 0; i < frame.Reservations.Count; i++)
+                    if (oldest == null || frame.Reservations[i].LastUsed < oldest.LastUsed) oldest = frame.Reservations[i];
+                DropReservation(frame, oldest);
+            }
+            var size = new Vector3Int(2, 2, 2);
+            var lo = FreeBeyondPopulated(frame, size);
+            var r = _reservationPool.Count > 0 ? _reservationPool.Pop() : new Reservation();
+            r.Cell = cell;
+            r.ClaimLo = lo;
+            r.ClaimSize = size;
+            double unit = frame.ClaimUnit;
+            r.MemberOrigin = new Double3(cell.x * reach - (lo.x * unit + reach * 0.5), cell.y * reach - (lo.y * unit + reach * 0.5), cell.z * reach - (lo.z * unit + reach * 0.5));
+            frame.Reservations.Add(r);
+            frame.ReservedPlaces[cell] = r;
+            for (int x = lo.x; x < lo.x + size.x; x++)
+                for (int y = lo.y; y < lo.y + size.y; y++)
+                    for (int z = lo.z; z < lo.z + size.z; z++)
+                        frame.ReservedClaims[new Vector3Int(x, y, z)] = r;
+            Touch(frame, r);
+            return r;
+        }
+
+        /// <summary>Give a light reservation back (unused, recycled, or made into a cluster).</summary>
+        private static void DropReservation(PhysicsFrame frame, Reservation r)
+        {
+            if (r == null || !frame.Reservations.Remove(r)) return;
+            if (frame.ReservedPlaces.TryGetValue(r.Cell, out var o) && o == r) frame.ReservedPlaces.Remove(r.Cell);
+            for (int x = r.ClaimLo.x; x < r.ClaimLo.x + r.ClaimSize.x; x++)
+                for (int y = r.ClaimLo.y; y < r.ClaimLo.y + r.ClaimSize.y; y++)
+                    for (int z = r.ClaimLo.z; z < r.ClaimLo.z + r.ClaimSize.z; z++)
+                    {
+                        var k = new Vector3Int(x, y, z);
+                        if (frame.ReservedClaims.TryGetValue(k, out var q) && q == r) frame.ReservedClaims.Remove(k);
+                    }
+            frame.PlaceCursor.Clear();
+            frame.ReservationCursor = -1;
+            _reservationPool.Push(r);
+        }
+
+        private static void ClearReservations(PhysicsFrame frame)
+        {
+            for (int i = frame.Reservations.Count - 1; i >= 0; i--) _reservationPool.Push(frame.Reservations[i]);
+            frame.Reservations.Clear();
+            frame.ReservedPlaces.Clear();
+            frame.ReservedClaims.Clear();
+            frame.ReservationCursor = -1;
+        }
+
+        /// <summary>Something arrives at a light reservation: it becomes a cluster with that claim and mapping, pending as before.</summary>
+        internal static FrameCluster Arrive(PhysicsFrame frame, Reservation r)
+        {
+            var cell = r.Cell;
+            var lo = r.ClaimLo;
+            var size = r.ClaimSize;
+            var origin = r.MemberOrigin;
+            DropReservation(frame, r);
+            var c = NewCluster(frame, origin);
+            c.Origin = origin;
+            c.MemberOrigin = origin;
+            c.Pending = ReservedPasses;
+            c.ReservedCell = cell;
+            c.Cells.Add(cell);
+            frame.CellOwnersDirty = true;
+            SetClaim(frame, c, lo, size);
+            return c;
+        }
+
+        /// <summary>
+        /// The free lattice box of <paramref name="size"/> nearest Unity's origin among those beyond every populated
+        /// claim, so reservations never take the places populated clusters would grow into.
+        /// </summary>
+        private static Vector3Int FreeBeyondPopulated(PhysicsFrame frame, Vector3Int size)
+        {
+            var places = PlacesFor(size);
+            int from = frame.ReservationCursor;
+            if (from < 0)
+            {
+                double far = 0.0;
+                var clusters = frame.Clusters;
+                for (int i = 0; i < clusters.Count; i++)
+                {
+                    var c = clusters[i];
+                    if (!c.HasClaim) continue;
+                    double hx = c.ClaimSize.x * 0.5, hy = c.ClaimSize.y * 0.5, hz = c.ClaimSize.z * 0.5;
+                    far = Math.Max(far, CentreDistance(c.ClaimLo, c.ClaimSize) + Math.Sqrt(hx * hx + hy * hy + hz * hz));
+                }
+                // Doubled centres: a 2-cell box's centre sits beyond the populated ones by its own half-diagonal and a cell.
+                double edge = 2.0 * (far + Math.Sqrt(3.0) + 1.0);
+                long edge2 = (long)Math.Ceiling(edge * edge);
+                int a = 0, b = places.Count;
+                while (a < b)
+                {
+                    int m = (a + b) / 2;
+                    var d = places[m];
+                    if ((long)d.x * d.x + (long)d.y * d.y + (long)d.z * d.z < edge2) a = m + 1; else b = m;
+                }
+                from = a;
+            }
+            for (int i = from; i < places.Count; i++)
+            {
+                var d = places[i];
+                var lo = new Vector3Int((d.x - size.x) / 2, (d.y - size.y) / 2, (d.z - size.z) / 2);
+                if (!Free(frame, lo, size, null)) continue;
+                frame.ReservationCursor = i;
+                return lo;
+            }
+            frame.ReservationCursor = places.Count;
+            return NearestFree(frame, size, null, null);
         }
 
         /// <summary>The cluster with a cell within half of <see cref="PhysicsFrame.ClusterReach"/> of <paramref name="local"/> (the nearest), or null.</summary>
@@ -172,9 +371,62 @@ namespace Nebula
             return c;
         }
 
+        /// <summary>How many entities <see cref="KeepInClaims"/> has moved into another cluster (for tests and profiling).</summary>
+        internal static long KeptInClaims;
+
+        /// <summary>
+        /// After the entity callbacks and before the scenes step: an authoritative entity whose simulation position is
+        /// outside its cluster's claim (a game wrote a far position inside its callback) is placed where it now is in
+        /// frame-local terms, in the cluster that owns that point (reserving one if none), as
+        /// <see cref="NetworkIdentity.PlaceInFrame(Container, Double3, Quaternion)"/> would. One that is still within half
+        /// the reach of its own cluster's cells (an ordinary walk or a fast mover over the claim's edge) stays: the next
+        /// pass grows the claim. Nothing to do when no frame has claims; otherwise one claim look-up an entity, and no
+        /// allocation unless something moves (docs/frame-clusters.md §8e).
+        /// </summary>
+        internal static void KeepInClaims(IReadOnlyList<NetworkIdentity> entities)
+        {
+            if (RendersFrames) return;
+            bool any = false;
+            for (int i = 0; i < Frames.Count && !any; i++) any = Frames[i].ClaimCells.Count > 0;
+            if (!any) return;
+            for (int i = 0; i < entities.Count; i++)
+            {
+                // Reference tests, not Unity's overloaded ==: this runs for every entity every tick.
+                var e = entities[i];
+                if (e == null) continue; // destroyed this tick: its transform would throw
+                var container = e.Container;
+                if (ReferenceEquals(container, null)) continue;
+                var space = container.InnerSpace;
+                var frame = !ReferenceEquals(space, null) && space.OwnPhysicsFrame ? space.Frame : null;
+                if (ReferenceEquals(frame, null) || frame.ClaimCells.Count == 0) continue;
+                var t = e.transform;
+                var p = t.position;
+                if (frame.ClaimCells.TryGetValue(CellOf(Double3.From(p), frame.ClaimUnit), out var held))
+                {
+                    var root = held.Root;
+                    if (!ReferenceEquals(root, null))
+                    {
+                        var parent = t.parent;
+                        if (ReferenceEquals(parent, root) || (!ReferenceEquals(parent, null) && IsUnder(parent, root))) continue;
+                    }
+                }
+                if (container == null) continue; // its container destroyed this tick
+                var own = frame.ClusterUnder(t);
+                if (own == null) continue; // not under a cluster's root: a scene entity, posed through the frame
+                // Inside a container of its own that is still around it (one too large to claim more than its centre cell).
+                if (container != space && container.Contains(p)) continue;
+                PoseInSpace(t, space, out var local, out var rotation, out _);
+                if (ClusterWithin(frame, local) == own) continue;
+                KeptInClaims++;
+                e.PlaceInFrame(space, local, rotation);
+            }
+        }
+
         /// <summary>Count down the reservations; one something stands in is an ordinary cluster from here on.</summary>
         private static void AgeReservations(PhysicsFrame frame)
         {
+            for (int i = frame.Reservations.Count - 1; i >= 0; i--)
+                if (--frame.Reservations[i].PassesLeft <= 0) DropReservation(frame, frame.Reservations[i]);
             var clusters = frame.Clusters;
             for (int i = 0; i < clusters.Count; i++)
             {
@@ -219,6 +471,7 @@ namespace Nebula
         {
             frame.ClaimUnit = 0.0;
             frame.ClaimCells.Clear();
+            ClearReservations(frame);
             frame.PlaceCursor.Clear();
             var clusters = frame.Clusters;
             for (int i = 0; i < clusters.Count; i++) clusters[i].HasClaim = false;
@@ -449,6 +702,18 @@ namespace Nebula
         private static void SetClaim(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size)
         {
             DropClaim(frame, c);
+            // A populated claim always wins over a light reservation in its way (a position from it then reads through
+            // the nearest claim, with the warning).
+            if (frame.ReservedClaims.Count > 0)
+            {
+                _droppedScratch.Clear();
+                for (int x = lo.x; x < lo.x + size.x; x++)
+                    for (int y = lo.y; y < lo.y + size.y; y++)
+                        for (int z = lo.z; z < lo.z + size.z; z++)
+                            if (frame.ReservedClaims.TryGetValue(new Vector3Int(x, y, z), out var r) && !_droppedScratch.Contains(r)) _droppedScratch.Add(r);
+                for (int i = 0; i < _droppedScratch.Count; i++) DropReservation(frame, _droppedScratch[i]);
+                _droppedScratch.Clear();
+            }
             c.HasClaim = true;
             c.ClaimLo = lo;
             c.ClaimSize = size;
@@ -479,7 +744,11 @@ namespace Nebula
             for (int x = lo.x; x < lo.x + size.x; x++)
                 for (int y = lo.y; y < lo.y + size.y; y++)
                     for (int z = lo.z; z < lo.z + size.z; z++)
-                        if (frame.ClaimCells.TryGetValue(new Vector3Int(x, y, z), out var o) && o != except) return false;
+                    {
+                        var k = new Vector3Int(x, y, z);
+                        if (frame.ClaimCells.TryGetValue(k, out var o) && o != except) return false;
+                        if (frame.ReservedClaims.Count > 0 && frame.ReservedClaims.ContainsKey(k)) return false;
+                    }
             return true;
         }
 
@@ -557,6 +826,7 @@ namespace Nebula
             // Past the list: beyond every claim along +x.
             int maxX = 0;
             foreach (var k in frame.ClaimCells.Keys) maxX = Math.Max(maxX, k.x + 1);
+            foreach (var k in frame.ReservedClaims.Keys) maxX = Math.Max(maxX, k.x + 1);
             var far = new Vector3Int(maxX, levelY ?? -size.y / 2, -size.z / 2);
             NebulaLog.Warn($"{frame} has claims beyond {PlacesReach} lattice cells of Unity's origin: a cluster takes one at {far} (docs/frame-clusters.md D12).");
             return far;

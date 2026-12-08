@@ -366,6 +366,21 @@ namespace Nebula
         /// <summary>Per claim size, where in the sorted places the last search found room (<see cref="PhysicsFrames"/>' claims).</summary>
         internal readonly Dictionary<Vector3Int, int> PlaceCursor = new Dictionary<Vector3Int, int>();
 
+        /// <summary>
+        /// Light reservations (<c>docs/frame-clusters.md</c> 8e): a claim and a mapping for a place near no cluster, with no
+        /// cluster and no scene until something arrives. By the lattice cells of their claims, and by the cluster-grid cell
+        /// of their place.
+        /// </summary>
+        internal readonly Dictionary<Vector3Int, PhysicsFrames.Reservation> ReservedClaims = new Dictionary<Vector3Int, PhysicsFrames.Reservation>();
+        internal readonly Dictionary<Vector3Int, PhysicsFrames.Reservation> ReservedPlaces = new Dictionary<Vector3Int, PhysicsFrames.Reservation>();
+        internal readonly List<PhysicsFrames.Reservation> Reservations = new List<PhysicsFrames.Reservation>();
+        internal long ReservationClock;
+        /// <summary>Where in the sorted places the last light reservation found room; -1 to search from beyond the populated claims again.</summary>
+        internal int ReservationCursor = -1;
+
+        /// <summary>How many light reservations the frame holds now.</summary>
+        internal int ReservationCount => Reservations.Count;
+
         /// <summary>Which cluster owns each cell of the cluster grid; rebuilt when <see cref="CellOwnersDirty"/>.</summary>
         internal readonly Dictionary<Vector3Int, FrameCluster> CellOwners = new Dictionary<Vector3Int, FrameCluster>();
         internal bool CellOwnersDirty = true;
@@ -504,11 +519,13 @@ namespace Nebula
         /// A frame-local position (container-local) where it sits in simulation space right now. Inside a worker's
         /// callback for an entity, in the simulation space of that entity's cluster (<see cref="PhysicsFrames.Current"/>).
         /// Outside one, in the space of the cluster that has a cell within half of <see cref="ClusterReach"/> of the
-        /// point; for a point near no cluster, a worker reserves a place for it (an empty cluster, released after a few
-        /// passes if nothing comes), so whatever is then put at the returned position stands at
-        /// <paramref name="local"/> (<c>docs/frame-clusters.md</c> D12).
+        /// point; for a point near no cluster, a worker reserves a place for it (a claim with no cluster or scene until
+        /// something arrives, released after a few passes if nothing comes, at most
+        /// <see cref="PhysicsFrames.ReservationCap"/> a frame), so whatever is then put at the returned position stands at
+        /// <paramref name="local"/> (<c>docs/frame-clusters.md</c> D12, 8e). To ask without reserving, call
+        /// <see cref="TryLocalToSimulation(Double3, out Vector3)"/>.
         /// </summary>
-        public Vector3 LocalToSimulation(Vector3 local) => local + OffsetOf(ClusterForLocal(Double3.From(local))).ToVector3();
+        public Vector3 LocalToSimulation(Vector3 local) => local + OffsetForLocal(Double3.From(local), true).ToVector3();
 
         /// <summary>
         /// A frame-local position given in double where it sits in simulation space right now: the difference is taken
@@ -516,20 +533,44 @@ namespace Nebula
         /// out exact to a float's spacing at its simulation position (a fraction of a millimetre), not at 200 km. Which
         /// cluster's space it is in follows <see cref="LocalToSimulation(Vector3)"/>.
         /// </summary>
-        public Vector3 LocalToSimulation(Double3 local) => (local + OffsetOf(ClusterForLocal(local))).ToVector3();
+        public Vector3 LocalToSimulation(Double3 local) => (local + OffsetForLocal(local, true)).ToVector3();
+
+        /// <summary>
+        /// <see cref="LocalToSimulation(Double3)"/> without reserving anything: true, with the position, when a cluster
+        /// owns the point (the current one inside a callback; outside one, a cluster with a cell within half of
+        /// <see cref="ClusterReach"/> of it, or a place already reserved for it); false when none does, and then
+        /// <paramref name="position"/> is the point read through the primary cluster, which is not where something put
+        /// there would stand. Use it to ask about many far points (spawn candidates across a planet) without making a
+        /// reservation for each; call <see cref="LocalToSimulation(Double3)"/> for the one you then use. A frame of one
+        /// cluster that cannot have more (a client) answers every point.
+        /// </summary>
+        /// <param name="frameLocal">A point in the frame's own coordinates.</param>
+        /// <param name="position">Where the point is in simulation space, when the result is true.</param>
+        public bool TryLocalToSimulation(Double3 frameLocal, out Vector3 position)
+        {
+            bool owned = TryOffsetForLocal(frameLocal, out var offset);
+            position = (frameLocal + offset).ToVector3();
+            return owned;
+        }
 
         /// <summary>
         /// A simulation-space position inside this frame as a frame-local (container-local) one. Inside a worker's
         /// callback for an entity, read in the space of that entity's cluster; outside one, in the space of the cluster
         /// whose claim holds the position (<see cref="ClusterAtSimulation"/>).
         /// </summary>
-        public Vector3 SimulationToLocal(Vector3 position) => position - OffsetOf(ClusterForSimulation(position)).ToVector3();
+        public Vector3 SimulationToLocal(Vector3 position) => position - OffsetForSimulation(position, true).ToVector3();
 
         /// <summary>
         /// <see cref="SimulationToLocal(Vector3)"/> in double: a simulation-space position inside this frame as an exact
         /// frame-local one, wherever in the frame it is.
         /// </summary>
-        public Double3 SimulationToLocalPrecise(Vector3 position) => Double3.From(position) - OffsetOf(ClusterForSimulation(position));
+        public Double3 SimulationToLocalPrecise(Vector3 position) => Double3.From(position) - OffsetForSimulation(position, true);
+
+        /// <summary><see cref="SimulationToLocalPrecise"/> for Nebula's own look-ups: never warns.</summary>
+        internal Double3 SimulationToLocalQuiet(Vector3 position) => Double3.From(position) - OffsetForSimulation(position, false);
+
+        /// <summary><see cref="SimulationToLocal"/> for Nebula's own look-ups: never warns.</summary>
+        internal Vector3 SimulationToLocalQuietFloat(Vector3 position) => position - OffsetForSimulation(position, false).ToVector3();
 
         /// <summary>
         /// The cluster a simulation-space position of this frame belongs to. On a worker, each cluster of a frame takes
@@ -539,41 +580,66 @@ namespace Nebula
         /// and the answer is that cluster. With one cluster, it.
         /// </summary>
         /// <param name="position">A position in simulation space, such as a <c>transform.position</c> of something in the frame.</param>
-        public FrameCluster ClusterAtSimulation(Vector3 position) => ClusterForSimulation(position);
+        public FrameCluster ClusterAtSimulation(Vector3 position) => ClusterForSimulation(position, true, true);
 
         /// <summary>
         /// The physics scene that simulates <paramref name="position"/> (<see cref="ClusterAtSimulation"/>): where a ray
         /// cast or overlap test from that position belongs.
         /// </summary>
         /// <param name="position">A position in simulation space, such as a <c>transform.position</c> of something in the frame.</param>
-        public PhysicsScene PhysicsSceneAt(Vector3 position) => ClusterForSimulation(position).PhysicsScene;
+        public PhysicsScene PhysicsSceneAt(Vector3 position) => ClusterForSimulation(position, true, true).PhysicsScene;
 
         /// <summary>The cluster a simulation-space position converts through: the current one, else the one whose claim holds it.</summary>
-        internal FrameCluster ClusterForSimulation(Vector3 position)
+        /// <param name="position">A simulation-space position of this frame.</param>
+        /// <param name="warn">Warn (once per game call site) when the position is in no claim: only for the public members.</param>
+        /// <param name="arrive">A position in a light reservation's claim makes its cluster (something is about to be there).</param>
+        internal FrameCluster ClusterForSimulation(Vector3 position, bool warn = false, bool arrive = false)
         {
-            if (_clusters.Count == 1) return _clusters[0];
+            if (_clusters.Count == 1 && Reservations.Count == 0) return _clusters[0];
             var current = PhysicsFrames.CurrentFor(this);
             if (current != null) return current;
             if (ClaimUnit <= 0.0) return Primary;
-            return PhysicsFrames.ClaimHolding(this, position);
+            return PhysicsFrames.ClaimHolding(this, position, warn, arrive);
+        }
+
+        /// <summary>The offset a simulation-space position converts through (<see cref="ClusterForSimulation"/>), a light reservation's included.</summary>
+        internal Double3 OffsetForSimulation(Vector3 position, bool warn)
+        {
+            if (_clusters.Count == 1 && Reservations.Count == 0) return OffsetOf(_clusters[0]);
+            if (PhysicsFrames.CurrentFor(this) == null && ClaimUnit > 0.0 && PhysicsFrames.ReservationHolding(this, position, out var r))
+                return PhysicsFrames.OffsetOf(r);
+            return OffsetOf(ClusterForSimulation(position, warn));
         }
 
         /// <summary>
-        /// The cluster a frame-local position converts through: the current one, else the one near it, else a reserved
-        /// one (<paramref name="reserve"/>) or the primary.
+        /// The offset a frame-local position converts through: the current cluster's, else that of the cluster near it, of
+        /// a place reserved for it, of a new light reservation (<paramref name="reserve"/>), or the primary's.
         /// </summary>
-        internal FrameCluster ClusterForLocal(Double3 local, bool reserve = true)
+        internal Double3 OffsetForLocal(Double3 local, bool reserve)
         {
-            if (_clusters.Count == 1 && !PhysicsFrames.ClaimsFor(this)) return _clusters[0];
-            var current = PhysicsFrames.CurrentFor(this);
-            if (current != null) return current;
-            if (!PhysicsFrames.ClaimsFor(this) || !PhysicsFrames.InSimulationPose(Owner)) return Cluster;
-            if (!reserve) return PhysicsFrames.ClusterWithin(this, local) ?? Cluster;
-            return PhysicsFrames.ClusterForPlace(this, local);
+            if (TryOffsetForLocal(local, out var offset)) return offset;
+            if (!reserve) return offset;
+            return PhysicsFrames.OffsetForPlace(this, local);
         }
 
+        /// <summary><see cref="OffsetForLocal"/> without reserving: false (and the primary's offset) when nothing owns the point.</summary>
+        internal bool TryOffsetForLocal(Double3 local, out Double3 offset)
+        {
+            if (_clusters.Count == 1 && !PhysicsFrames.ClaimsFor(this)) { offset = OffsetOf(_clusters[0]); return true; }
+            var current = PhysicsFrames.CurrentFor(this);
+            if (current != null) { offset = OffsetOf(current); return true; }
+            if (!PhysicsFrames.ClaimsFor(this) || !PhysicsFrames.InSimulationPose(Owner)) { offset = OffsetOf(Cluster); return true; }
+            var near = PhysicsFrames.ClusterWithin(this, local);
+            if (near != null) { offset = OffsetOf(near); return true; }
+            if (PhysicsFrames.ReservedFor(this, local, out var r)) { offset = PhysicsFrames.OffsetOf(r); return true; }
+            if (_clusters.Count == 1 && (_clusters[0].Root == null || _clusters[0].Root.childCount == 0)) { offset = OffsetOf(_clusters[0]); return true; }
+            offset = OffsetOf(Cluster);
+            return false;
+        }
+
+
         /// <summary><see cref="LocalToSimulation(Vector3)"/> without reserving a place: a point near no cluster is read through the primary one.</summary>
-        internal Vector3 LocalToSimulationNear(Vector3 local) => local + OffsetOf(ClusterForLocal(Double3.From(local), false)).ToVector3();
+        internal Vector3 LocalToSimulationNear(Vector3 local) => local + OffsetForLocal(Double3.From(local), false).ToVector3();
 
         /// <summary>
         /// Where frame-local zero sits in simulation space: minus the origin on a worker (the root at the identity, its
@@ -600,7 +666,7 @@ namespace Nebula
             if (t == null) return Double3.Zero;
             var c = ClusterUnder(t);
             if (c != null) return c.MemberOrigin + PhysicsFrames.PointIn(t, Vector3.zero, c.Root);
-            if (Owner != null && PhysicsFrames.InSimulationPose(Owner)) return SimulationToLocalPrecise(t.position);
+            if (Owner != null && PhysicsFrames.InSimulationPose(Owner)) return SimulationToLocalQuiet(t.position);
             return RenderToLocalPrecise(Double3.From(t.position));
         }
 
@@ -1619,7 +1685,7 @@ namespace Nebula
         /// A simulation-space point of a space's frame as a frame-local one: its floating origin (D19) taken off, that of
         /// the current cluster or, outside a callback, of the cluster whose region holds the point (<c>docs/frame-clusters.md</c> D12).
         /// </summary>
-        private static Vector3 FromSimulation(Container space, Vector3 point) => space != null && space.Frame != null ? space.Frame.SimulationToLocal(point) : point;
+        private static Vector3 FromSimulation(Container space, Vector3 point) => space != null && space.Frame != null ? space.Frame.SimulationToLocalQuietFloat(point) : point;
 
         /// <summary>
         /// A frame-local point of a space's frame in simulation space: through the current cluster or, outside a callback,
@@ -2066,7 +2132,7 @@ namespace Nebula
             }
             if (InSimulationPose(space))
             {
-                position = Double3.From(frame.SimulationToLocal(t.position));
+                position = Double3.From(frame.SimulationToLocalQuietFloat(t.position));
                 rotation = t.rotation;
                 scale = t.lossyScale;
                 return;

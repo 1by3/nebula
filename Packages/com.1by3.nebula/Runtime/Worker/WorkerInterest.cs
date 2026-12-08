@@ -206,7 +206,7 @@ namespace Nebula
                 // Frame-local, in double: the frame's origin taken off (D19; on a worker it sits in the root's children, D1).
                 // Through the entity's own cluster when the frame has several (docs/frame-clusters.md §5).
                 Double3 local;
-                using (PhysicsFrames.Enter(e)) local = space.Frame != null && space.Frame.Cluster.Root != null ? space.Frame.SimulationToLocalPrecise(position) : Double3.From(position);
+                using (PhysicsFrames.Enter(e)) local = space.Frame != null && space.Frame.Cluster.Root != null ? space.Frame.SimulationToLocalQuiet(position) : Double3.From(position);
                 x = local.X; y = local.Y; z = local.Z;
                 return;
             }

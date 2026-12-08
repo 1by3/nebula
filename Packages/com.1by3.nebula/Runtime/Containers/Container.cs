@@ -602,7 +602,7 @@ namespace Nebula
         public bool ContainsInner(Vector3 local) => BoxDistance(InnerLocal(local) - Center, Size) <= 0f;
 
         /// <summary>A simulation-space point of this container's frame as a container-local one: the frame's origin (D19) comes off.</summary>
-        private Vector3 InnerLocal(Vector3 position) => Frame != null ? Frame.SimulationToLocal(position) : position;
+        private Vector3 InnerLocal(Vector3 position) => Frame != null ? Frame.SimulationToLocalQuietFloat(position) : position;
 
         /// <summary>Whether a point of <paramref name="space"/> is in this box: its inner face when the box owns the space.</summary>
         internal bool ContainsIn(Vector3 point, Container space) => space == this ? ContainsInner(point) : Contains(point);

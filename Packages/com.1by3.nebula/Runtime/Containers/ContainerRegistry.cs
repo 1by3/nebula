@@ -1184,10 +1184,27 @@ namespace Nebula
             return new Bounds(c, new Vector3(d, d, d));
         }
 
+        /// <summary>
+        /// Whether a box of scope (simulation) coordinates comes near the framed container <paramref name="space"/>: within
+        /// the sphere about its box's centre that holds the box however it is turned. A frame whose carrier is itself in a
+        /// frame is always near (its box is in another space).
+        /// </summary>
+        private static bool Near(Container space, Bounds bounds)
+        {
+            if (space.Space != null) return true;
+            var t = space.transform;
+            var centre = t.TransformPoint(space.Center);
+            var scale = t.lossyScale;
+            float s = Mathf.Max(Mathf.Abs(scale.x), Mathf.Max(Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
+            float radius = 0.5f * space.Size.magnitude * s;
+            return bounds.SqrDistance(centre) <= radius * radius;
+        }
+
         /// <summary>A box of world (simulation) coordinates as the box of a frame's own coordinates that holds it (the world box's corners, mapped).</summary>
         private static Bounds InRoot(PhysicsFrame frame, Bounds world)
         {
-            // Through the cluster current, else the one whose region holds the box's centre (docs/frame-clusters.md D12).
+            // Through the cluster current, else the one whose region holds the box's centre (docs/frame-clusters.md D12);
+            // a library look-up, so never the warning meant for game code.
             var cluster = frame.ClusterForSimulation(world.center);
             var root = cluster.Root != null ? cluster.Root : frame.Cluster.Root;
             var m = root.worldToLocalMatrix;
@@ -1291,6 +1308,8 @@ namespace Nebula
                 var space = kv.Key;
                 var root = space != null && space.Frame != null ? space.Frame.Cluster.Root : null;
                 if (root == null || kv.Value.Count == 0) continue;
+                // A window that comes nowhere near the framed container's box has nothing of its frame in it.
+                if (!Near(space, bounds)) continue;
                 var local = InRoot(space.Frame, bounds);
                 CollectHashed(kv.Value, RuntimeSeen, BucketOf(local.min), BucketOf(local.max), result);
             }

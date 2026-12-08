@@ -180,7 +180,7 @@ namespace Nebula.World
             using (PhysicsFrames.Enter(entity))
             {
                 var p = PhysicsFrames.Convert(entity.transform.position, entity.Space, host);
-                local = host.Frame != null ? host.Frame.SimulationToLocal(p) : p;
+                local = host.Frame != null ? host.Frame.SimulationToLocalQuietFloat(p) : p;
             }
             return true;
         }
@@ -400,7 +400,7 @@ namespace Nebula.World
             {
                 // Through the cluster of the host's frame whose region holds the position (docs/frame-clusters.md D12).
                 var host = Host;
-                return CoordOfAbsolute(host != null && host.Frame != null ? host.Frame.SimulationToLocal(framePosition) : framePosition);
+                return CoordOfAbsolute(host != null && host.Frame != null ? host.Frame.SimulationToLocalQuietFloat(framePosition) : framePosition);
             }
             var origin = Frame.Cell;
             return new Vector3Int(

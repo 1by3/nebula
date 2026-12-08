@@ -244,7 +244,7 @@ namespace Nebula.World
                 else if (PhysicsFrames.InSimulationPose(host))
                 {
                     // In the simulation space of the chunk's own cluster (docs/frame-clusters.md §5).
-                    using (PhysicsFrames.Enter(host.Frame.ClusterUnder(chunk.transform) ?? host.Frame.Cluster)) local = host.Frame.SimulationToLocal(point);
+                    using (PhysicsFrames.Enter(host.Frame.ClusterUnder(chunk.transform) ?? host.Frame.Cluster)) local = host.Frame.SimulationToLocalQuietFloat(point);
                 }
                 else local = host.Frame.FromParent(point);
                 return grid.Normalize(grid.CoordOfAbsolute(local)) == grid.Normalize(cell);
