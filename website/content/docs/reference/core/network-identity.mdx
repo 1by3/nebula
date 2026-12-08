@@ -791,6 +791,21 @@ Authority: put the entity at a pose given in `frame`'s frame-local coordinates (
 | `localPosition` | The position in the frame's own coordinates ([`PhysicsFrame.SimulationToLocal`](/docs/reference/containers/physics-frame#simulationtolocal), independent of its floating origin). |
 | `localRotation` | The rotation in the frame's coordinates. |
 
+### PlaceAtAbsolute [#placeatabsolute]
+
+```csharp
+public bool PlaceAtAbsolute(Double3 absolute, Quaternion rotation);
+```
+
+Authority: put the entity at an absolute point of its scope (a warp drop-out, a respawn, a saved place), in the deepest container holding it, frames entered (`docs/frame-clusters.md` D33). The container is set before the pose is written, and the pose goes in composed in double, so it is exact however far the point is from where the entity stood. In a scope simulated in clusters the point is read about the cluster that owns it (the claim that holds it, or one reserved there), where [`PlaceInScope`](#placeinscope) with a point from [`ContainerRegistry.ToFrame`](/docs/reference/containers/container-registry#toframe) would read it about the entity's own cluster and land somewhere else. False when no container holds the point (no chunk leased there yet): the entity is left as it was; lease the place and try again. On a client, where frames are drawn rather than simulated, only the pose is written and the answer is true.
+
+| Parameter | Description |
+| --- | --- |
+| `absolute` | The point in the scope's absolute coordinates. |
+| `rotation` | The rotation in the scope's own space. |
+
+**Returns:** Whether the entity was placed.
+
 ### SetCarriedActive [#setcarriedactive]
 
 ```csharp

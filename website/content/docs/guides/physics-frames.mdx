@@ -60,6 +60,7 @@ When code relates something inside a frame to something outside it, convert the 
 | `identity.FromScope(worldPosition)` | A world position, such as a door on the hull, in the entity's coordinates. |
 | `identity.ToScope(position)` | A position in the entity's coordinates as a world position. |
 | `identity.PlaceInScope(position, rotation)` | Moves the entity to a world pose. It leaves its current frame first, and enters the frame at the target when the target is inside one, such as another ship's interior. Use it for respawns and teleports. |
+| `identity.PlaceAtAbsolute(absolute, rotation)` | Moves the entity to an absolute point of its scope, in double, into the container that holds the point. It sets the container before writing the pose, so it lands exactly where asked even when the point is far from where the entity stood, such as a warp drop-out. It returns `false` and moves nothing when no container holds the point yet. |
 | `identity.PlaceInFrame(frame, localPosition, localRotation)` | Moves the entity to a pose in a frame's own coordinates, into the deepest container of that frame that holds the point. Use it when the target belongs to a frame, such as a landing pad on a planet or a seat in a ship. |
 | `PhysicsFrames.Convert(position, fromSpace, toSpace)` | Converts between any two spaces. `null` is the world. |
 | `PhysicsFrames.ConvertLocal(localPosition, fromSpace, toSpace)` | Converts a `Double3` between two frames' own coordinates in double precision. `null` is the world. |

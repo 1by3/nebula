@@ -1273,6 +1273,54 @@ scene moved (0.000 mm), the held frame's origin untouched. The folds: `NoAnchor`
 m/s) each counted, held again once it slows, every pose counted on one path. An unmarked drawn root is warned about
 once; a marked one is not. Scenario 49 runs the folded model (`ForceFolded`) and is unchanged.
 
+## 8l. Leaving a frame where nothing is leased, and placing by absolute point (NEB-520)
+
+**What a game found** (Holoverse, on one worker, its system in clusters at 4,096 m). A ship flew out of a planet's
+frame where no chunk was leased at the exit. No claim held the point, so `Resolve` fell back to a box of the carrier's
+cluster: the planet's own chunk, with the ship posed about it 245 km away. From there the next resolve found the
+planet's box again and took it back into the frame, and so on every tick (438 crossings in 900 steps, the client
+flickering between the two). Two things kept the exit unleased: nothing stood there but the ship, and the allocator
+read a pawn in a frame at the cell of its scope-space point taken about whichever claim lay there in the shared
+simulation space, not about the planet's cluster, so it leased another place altogether. Separately, a placement by
+absolute point (`PlaceInScope(ToFrame(absolute))`) did no container search for an entity standing directly in a root
+chunk and wrote a point about the owning cluster onto an entity read about its own: a warp drop-out 9,900 km along
+landed 20 km from where it started, another inside a planet's frame.
+
+**D32 Leaving a frame into a clustered scope's space never falls back across clusters.** The exit point is the
+cluster's whose claim holds it, or a cluster is reserved there (`ScopeClusters.TryOutOf(reserve: true)`, as
+`ToFrame` reserves one for a lease row), and only a box of that cluster can take the entity. Until one holds the point
+the entity stays in the frame, past its face, stepping in frame-local coordinates as before; it leaves, once, when a
+chunk is registered there (it joins the reserved cluster), and from that chunk the planet's box is read in double
+about its own cluster (D30), so it is not re-entered. `ContainerRegistry.HeldAtExit` counts the resolves that kept an
+entity in: one that keeps growing means nothing leases the space at a frame's edge. The grid reads an entity standing
+in a frame (or on a carrier) at its true cell, from its scope-space position about its root's cluster
+(`RuntimeGrid.CoordOf(NetworkIdentity)`, and the allocator's lead line), so a pawn's ring and lead line are leased where
+it is, and a pilot's ship leaving a planet's frame finds the chunks ahead of it. The alternative, falling back into the
+carrier's chunk but marking it so the next resolve does not re-enter, would leave the entity 245 km from its box,
+owned by the wrong cluster and simulated 245 km from Unity's origin.
+
+**D33 `NetworkIdentity.PlaceAtAbsolute(Double3, Quaternion)` places by absolute point.** On a worker it finds the
+deepest container holding the point about the cluster that owns it (the claim that holds it, or one reserved there),
+where only a box of that cluster, or a carried box of another (a planet's, D30), can hold it; enters frames; sets the
+container; and writes the pose composed in double from the outermost frame's carrier pose about its own cluster. It
+answers false and moves nothing when no container holds the point: lease the place and try again. On a client it writes
+the pose only. `PlaceInScope` is unchanged (a scope-space pose, about the entity's own cluster).
+
+**What a game can drop.** A pin of the space chunks at a ship nearing its frame's edge from inside, kept only to stop
+the exit falling back: the exit no longer falls back, and the allocator leases at the pilot's true cell (keep the pin
+if a ship with nobody aboard must leave promptly: it is held in the frame until something leases the exit). A rewrite
+of an absolute point about the entity's own cluster before `PlaceInScope`: call `PlaceAtAbsolute`, which sets the
+container first. Nothing on the wire, in the lease rows or in what is saved changed.
+
+**Measured (scenario 92, in `ConformanceScopeCarrierTests`).** A ship flying out of Tessera's frame at 200 m/s with no
+chunk at the exit: before, 135 container changes in 180 ticks, alternating between the frame and the planet's chunk;
+after, none, held in the frame 450 m past its face with a worst step of 0.021 mm, and the grid reading its true cell
+every tick (before: never, 180 of 180). With chunks leased there: one change, into the chunk where it is, worst step
+0.082 mm, and no return. `PlaceAtAbsolute` 9,900 km along: in the chunk that holds the point at once, 0.000 mm off,
+still there after the keep, its crate carried along (before: 9,900 km off, in its old chunk). Into Doormat's frame 100
+km from its centre, where no claim holds the point: in the frame at once, 0.000 mm off the frame-local point. Where no
+box is: false, and nothing moved.
+
 ## 9. Unity facts (from the spike)
 
 Unity 6000.6.0f1, PlayMode, batch mode, `Physics.simulationMode = Script`, dt 1/30 s, three runs within 5% of each
