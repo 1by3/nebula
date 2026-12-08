@@ -815,8 +815,8 @@ in empty space is never re-posed and keeps one cluster.
 
 **D21 Members are the root containers a worker holds in the scope, grouped by the grid rule at the scope's reach.**
 A root container is one with no fixed parent that does not move and stands in the scope's own space (a chunk of the
-scope's grid, a placed room; not a chunk hosted in a planet's frame), in a scope whose `ScopeFrame` is not pinned,
-following or public. Its box counts the carriers standing in it whole (a planet in its chunk), so what their frames
+scope's grid, a placed room; not a chunk hosted in a planet's frame), in a scope whose `ScopeFrame` is not
+following or public (a pinned instance frame too, since phase 2: D28). Its box counts the carriers standing in it whole (a planet in its chunk), so what their frames
 hold (a door on the planet's surface) is in its cluster's claim. `ScopeClusters.Pass` (every
 `PhysicsFrames.ClusterPassTicks`, after the frames' pass) groups them by the cells of the reach their absolute boxes
 meet (D3, up to `MaxMemberCells`), merging early and splitting late as D4. A pass whose roots did not change (a digest
@@ -889,6 +889,58 @@ cell 2,048 m, reach 4,096 m, runtime bucket 8,192 m as a chunked world sets it):
 | 3,031 root chunks (1,331 around one ship, 34 far groups of 50), 35 clusters | first pass 14 ms; unchanged pass 0.19 to 0.21 ms, no allocation; 1 % changed (the ship moves a chunk on) 4.3 ms median, 7.2 ms p95 |
 | `ScopeClusters.KeepInClaims`, 200 entities, none out | 0.04 ms |
 | Merging a 50-chunk group (5,000 colliders) into a 6,000-collider cluster | the pass 1.7 ms; the first step after, Sweep and Prune 171 to 178 ms, Automatic Box Pruning 0.46 to 0.58 ms |
+
+## 8h. M5 phase 2 (NEB-508): the mesh, instance scopes and NEB0007
+
+Phase 2 takes §8g out of the one worker: what the gateway, a second worker and a client make of a scope in clusters.
+Nothing on the wire, in the lease rows or in what is saved changed for it.
+
+**Interest is filed by absolute position, through the entity's own cluster.** A worker's region key for an entity in a
+scope's space was made from `ScopeFrame.Cell`, which outside a callback is the primary cluster's (D26): an entity in a
+far cluster was filed 10^9 m from where it is, and a client next to it was never sent it. `WorkerInterest` now reads
+the cell with the entity's cluster current (`PhysicsFrames.Enter(entity)`), as its frame-local branch already did. A
+gateway needed no change: its region of a root chunk's entity is the lease row's absolute centre plus the entity's
+chunk-local position, and anything else converts by position (`ContainerRegistry.ToAbsolutePrecise`, which answers per
+cluster); in the dev loop's shape (gateway and worker in one process, one registry) it files every entity where the
+worker does.
+
+**Between workers only the wire crosses, and it carries nothing a cluster decides.** A handover, a ghost and a spawn
+carry container-local poses; a chunk's absolute place is its lease row's. So a worker that receives an entity stands it
+about whatever origin its own cluster of that chunk has, which need not be the sender's. The mesh tests run two workers
+in one process (they share one set of clusters), so they check the wire, not two independent cluster states; nothing a
+worker sends names a cluster, so there is nothing for two states to disagree about.
+
+**D28 An instance scope is clustered as a scoped grid is; a root placed from its row is re-posed from its absolute
+centre.** A pinned instance frame (`docs/scope-frames.md` D11) is clusterable: its parts near the pin form the primary
+cluster, which keeps the pin's cell while it is the largest group, and a part far from it gets an origin of its own.
+When the instance is one group again the frame adopts that group's cell, as a grid's does; the frame still never
+shifts, because nothing moves when it adopts. A grid that later takes over the scope's frame (`ScopeFrames.Ensure`)
+first stands every part back about the pin's cell and forgets the clusters (`IClusterCells.Forget`), so the
+activation's re-place (scope-frames D5) finds one origin. A root runtime container registered from a placement keeps
+the row's absolute centre in double (`Container.PlacedCenter`), and a re-pose stands it at that centre plus the new
+cluster's offset rather than moving it by a delta: a part that arrived while the instance had one origin, placed about
+the pin 10^9 m away where a float is 64 m apart, lands exactly when the pass gives it its own cluster.
+
+**NEB0007 reports a bare scope origin read.** `ScopeFrame.Cell`, `ScopeFrame.OriginOffset` and
+`ScopeFrame.OriginOffsetPrecise` read in game code outside a `NetworkBehaviour` and outside
+`using (PhysicsFrames.Near(...))` are warned at compile time (`docs/frame-analyzer.md`), as the runtime already warns
+once per call site.
+
+**The re-pose's rehash stays whole.** A re-pose rebuilds the runtime broad phase from every runtime container. With
+3,031 root chunks in buckets of four cells (8,192 m, as a chunked world sets them) that costs 0.47 to 0.52 ms median
+(p95 0.63 ms, one run 3.3 ms), once per re-pose, not per tick: a lone mover that re-poses every tick in such a world
+would pay it every tick, under a millisecond against a 16 ms tick. Not worth an incremental rehash today.
+
+**Measured** (scenario 88, `ConformanceScopeClusterMeshTests` and `ConformanceScopeClusterTests`, Editor, tick 1/60 s,
+chunk cell 2,048 m, reach 4,096 m):
+
+| | |
+|---|---|
+| Dev loop: a rock 10^9 m out, in the second cluster, its gateway in the worker's process | worker and gateway file it under its absolute position's region (the primary's origin would have put it elsewhere); the client 2 m away subscribes it from its worker and is sent it; the gateway's absolute is 0.001 mm off, the spawn's chunk-local position 0.001 mm |
+| A far cluster's chunk dealt from w1 to w2, three rocks in it | all handed over, chunk-local positions bit for bit, absolute 0.000 mm, as a client places them 0.015 mm |
+| A ship at 600 m/s across a seam between w1 and w2, 10^9 m out | handed over at tick 33 of 120; never off its line by 0.001 mm, never off its tick lattice by more than 0.063 mm, the client's view and the worker's 0.000 mm apart, simulated 3.3 km from Unity's origin on w2 |
+| An instance's two parts 10^9 m apart, crates resting on each | two clusters, the hall's about the pin; each step 0.000 mm, asleep, placed within 0.35 mm; the vault, placed 64 m-coarse on arrival, read back 0.32 mm from its row |
+| A grid taking over that instance's frame (parts 50,000 km apart) | every part about one origin again, the vault 2 m off its offset from the hall (a float 50,000 km out) |
 
 ## 9. Unity facts (from the spike)
 

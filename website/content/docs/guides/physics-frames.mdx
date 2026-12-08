@@ -541,7 +541,7 @@ With one shared scene (`ClusterScenes.Shared`):
 
 ### The analyzer
 
-Nebula ships a Roslyn analyzer, `Runtime/Analyzers/Nebula.Analyzers.dll`. Unity applies it to every assembly that references `Nebula.Runtime`; it skips assemblies whose names start with `Nebula` and projects without a `PhysicsFrame`. It reports code that is right for one cluster and wrong for several:
+Nebula ships a Roslyn analyzer, `Runtime/Analyzers/Nebula.Analyzers.dll`. Unity applies it to every assembly that references `Nebula.Runtime`; it skips assemblies whose names start with `Nebula`. It reports code that is right for one cluster and wrong for several:
 
 | Rule | Reports | Write instead |
 | --- | --- | --- |
@@ -551,8 +551,9 @@ Nebula ships a Roslyn analyzer, `Runtime/Analyzers/Nebula.Analyzers.dll`. Unity 
 | NEB0004 | A read of `frame.Root`, `Scene`, `PhysicsScene` or `Origin` outside a `NetworkBehaviour` and outside a `using (PhysicsFrames.Near(...))` block or `using var` declaration. | `frame.PhysicsSceneAt(position)`, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. |
 | NEB0005 | Off by default. The `position`s of two different transforms or rigidbodies subtracted or passed to `Vector3.Distance`. | `PhysicsFrames.Offset` and `PhysicsFrames.Distance`. |
 | NEB0006 | A `Raycast`, `SphereCast`, `CapsuleCast` or `BoxCast` of `PhysicsScene` or `Physics` (and their `All` and `NonAlloc` forms) with no maximum distance, or with `Mathf.Infinity`, `float.PositiveInfinity` or `float.MaxValue`. | The cast's own length, or `Mathf.Min(length, frame.ClaimExit(origin, direction))`. |
+| NEB0007 | A read of `ScopeFrame.Cell` or `OriginOffset`, or a call of `OriginOffsetPrecise`, outside a `NetworkBehaviour` and outside `PhysicsFrames.Near`. A scope's space can be simulated in groups too ([Scopes](/docs/guides/scopes#keep-precision-across-a-huge-scope)). | `ContainerRegistry.ToFrame(absolute, instanceId)` and `ContainerRegistry.ToAbsolutePrecise(position, instanceId)`, or `PhysicsFrames.Near`. |
 
-NEB0001 doesn't apply to a frame whose clusters share one scene: its scene never changes. NEB0001 to NEB0004 and NEB0006 are warnings. NEB0005 is off because claims make a nearness test on raw positions safe: two things in different clusters are always at least `ClusterReach` apart, so they never read as near. It is worth turning on where you need the direction or exact distance to something that may be far:
+NEB0001 doesn't apply to a frame whose clusters share one scene: its scene never changes. NEB0001 to NEB0004, NEB0006 and NEB0007 are warnings. NEB0005 is off because claims make a nearness test on raw positions safe: two things in different clusters are always at least `ClusterReach` apart, so they never read as near. It is worth turning on where you need the direction or exact distance to something that may be far:
 
 ```ini
 # .editorconfig

@@ -1,8 +1,8 @@
 # Frame analyzer: warnings for code that breaks when a frame has several clusters
 
-A physics frame (a planet, say) can be simulated as several clusters on one worker. Each cluster has its own region of simulation space and, by default, its own Unity physics scene (`docs/frame-clusters.md`). Some code that is right for one cluster is wrong for several. The analyzer finds that code at compile time.
+A physics frame (a planet, say) can be simulated as several clusters on one worker. Each cluster has its own region of simulation space and, by default, its own Unity physics scene (`docs/frame-clusters.md`). So can a scope's open space (§8g): each cluster of it has an origin of its own. Some code that is right for one cluster is wrong for several. The analyzer finds that code at compile time.
 
-It ships in the package as `Runtime/Analyzers/Nebula.Analyzers.dll` with the `RoslynAnalyzer` label. Unity applies it to every assembly that references `Nebula.Runtime`. It does nothing in assemblies whose name starts with `Nebula`, and nothing in a project that has no `Nebula.PhysicsFrame`. Generated code is skipped. The diagnostics are in the category `Nebula.Frames`. The source is `Packages/com.1by3.nebula/Analyzers~/Nebula.Analyzers`; `Tools/build-analyzers.ps1` rebuilds the DLL.
+It ships in the package as `Runtime/Analyzers/Nebula.Analyzers.dll` with the `RoslynAnalyzer` label. Unity applies it to every assembly that references `Nebula.Runtime`. It does nothing in assemblies whose name starts with `Nebula`, and nothing in a project that has neither `Nebula.PhysicsFrame` nor `Nebula.World.ScopeFrame` (NEB0007 needs only the second). Generated code is skipped. The diagnostics are in the category `Nebula.Frames`. The source is `Packages/com.1by3.nebula/Analyzers~/Nebula.Analyzers`; `Tools/build-analyzers.ps1` rebuilds the DLL.
 
 ## How to silence a warning
 
@@ -94,3 +94,13 @@ Use `warning` to make it show in the Console. In a ruleset: `<Rule Id="NEB0005" 
 **Write instead.** The query's own length. Where there is none, clamp it to the cluster's claim: `Mathf.Min(length, frame.ClaimExit(origin, direction))`, or call `frame.Raycast` and `frame.SphereCast`, which clamp for you.
 
 **Message.** This cast has no maximum distance, so in a frame whose clusters share one physics scene it can reach another cluster's colliders. Bound it by the query's own length, or clamp it with PhysicsFrame.ClaimExit(origin, direction).
+
+## NEB0007: scope frame origin read outside an entity's callback (warning)
+
+**Flags** a read of `ScopeFrame.Cell` or `ScopeFrame.OriginOffset`, or a call of `ScopeFrame.OriginOffsetPrecise`, in a type that does not derive from `NetworkBehaviour` and outside `using (PhysicsFrames.Near(...))`, as NEB0004 does for a physics frame's members. Unlike NEB0001 to NEB0006 it does not need `Nebula.PhysicsFrame`: it runs wherever `Nebula.World.ScopeFrame` is referenced.
+
+**Why.** On a worker that simulates a scope's space in clusters (`docs/frame-clusters.md` §8g, D26, NEB-508), each cluster has an origin cell of its own. Inside an entity's callback these members answer for the entity's cluster; anywhere else they answer for the scope's primary cluster, which may be 10^9 m from where the code works. The runtime warns once per call site; this says so at compile time. A scope with one cluster, the public world and a client answer as they always did, which the analyzer cannot tell apart, so read the message as "this is only right for a scope of one cluster".
+
+**Write instead.** Convert by position: `ContainerRegistry.ToFrame(absolute, instanceId)` for an absolute point into simulation space, `ContainerRegistry.ToAbsolutePrecise(position, instanceId)` back. Each answers through the cluster that owns the point. Or wrap the code in `using (PhysicsFrames.Near(entity))`.
+
+**Message.** On a worker that simulates this scope's space in clusters, ScopeFrame.{member} outside an entity's callback answers for the scope's primary cluster, which may not be where this code works. Convert by position with ContainerRegistry.ToFrame(absolute, instanceId) and ContainerRegistry.ToAbsolutePrecise(position, instanceId), or wrap the code in PhysicsFrames.Near(entity).

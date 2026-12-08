@@ -47,6 +47,8 @@ public bool IsPinned { get; }
 
 Whether this is an instance scope's frame (`docs/scope-frames.md` D11): an origin cell chosen once, near the instance's origin, when the instance's first container turned up here, and never shifted. A scoped grid that later names the same scope replaces it ([`ScopeFrames.Ensure`](/docs/reference/world/scope-frames#ensure)).
 
+On a worker whose part of the instance is far apart, the instance's space is simulated in clusters as a scoped grid's is (`docs/frame-clusters.md` D21, D28): its parts near the pin stand about the pin, and a part far from it about an origin of its own. When every part is one group again the frame takes that group's cell, as a scoped grid's does; the frame is still never shifted (nothing moves when it does).
+
 ### IsFollowing [#isfollowing]
 
 ```csharp
@@ -62,6 +64,8 @@ public Vector3Int Cell { get; }
 ```
 
 The cell of this scope's grid that sits at Unity's origin. A following frame reports the cell its origin falls in, which it never chose.
+
+On a worker whose part of this scope is simulated in several clusters (`docs/frame-clusters.md` D21), each cluster has an origin cell of its own: inside an entity's callback this is the cell of the cluster the entity is in; anywhere else it is the primary cluster's, and the read is warned once per call site, as reading a frame-wide member of a physics frame is (D7), and the analyzer's NEB0007 reports it in game code. Convert a position by position instead (`ContainerRegistry.ToFrame`, `ContainerRegistry.ToAbsolutePrecise`).
 
 ### CellSize [#cellsize]
 
@@ -85,7 +89,7 @@ How many times this scope's origin has moved.
 public Vector3 OriginOffset { get; }
 ```
 
-Where absolute (0,0,0) sits in this scope's frame: what turns an absolute box into a frame box. For a following frame, where the host's (0,0,0) sits in simulation space.
+Where absolute (0,0,0) sits in this scope's frame: what turns an absolute box into a frame box. For a following frame, where the host's (0,0,0) sits in simulation space. Of one cluster, as [`Cell`](#cell) is.
 
 ## Events
 
@@ -105,7 +109,7 @@ Raised after this scope's containers were moved: the delta to add to any other f
 public void OriginOffsetPrecise(out double x, out double y, out double z);
 ```
 
-[`OriginOffset`](#originoffset) in double, per axis: what an absolute position kept in double is shifted by before it is narrowed to float, so a placement far from the origin keeps its precision.
+[`OriginOffset`](#originoffset) in double, per axis: what an absolute position kept in double is shifted by before it is narrowed to float, so a placement far from the origin keeps its precision. Of one cluster, as [`Cell`](#cell) is.
 
 ### ShiftDelta [#shiftdelta]
 

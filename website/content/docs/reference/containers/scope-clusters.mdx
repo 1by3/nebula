@@ -1,0 +1,145 @@
+---
+title: "ScopeClusters"
+description: "A worker simulates the space of a scope in clusters (docs/frame-clusters.md D21 to D27, M5): its root containers (the scope's root chunks, and anything else standing directly in its space) are grouped by the same rule as a frame's member..."
+---
+
+<div className="text-sm text-fd-muted-foreground">Static class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/ScopeClusters.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/ScopeClusters.cs)</div>
+
+```csharp
+public static class ScopeClusters
+```
+
+A worker simulates the space of a scope in clusters (`docs/frame-clusters.md` D21 to D27, M5): its root containers (the scope's root chunks, and anything else standing directly in its space) are grouped by the same rule as a frame's members, at the scope's reach ([`ReachOf`](#reachof)), and each group stands about an origin of its own inside a claim of the scope's one physics scene, so a ship near a planet 10^9 m from another is simulated as precisely as one near the origin. A scope whose members are near each other has one group and is exactly as before. Clients, the wire and what is saved do not change: positions on the wire are container-local, and a root container's place is the absolute one its lease row carries.
+
+## Fields
+
+### Enabled [#enabled]
+
+```csharp
+public static bool Enabled = true;
+```
+
+Off: every scope keeps one origin, as before NEB-508 (for tests that compare the two).
+
+### DefaultReach [#defaultreach]
+
+```csharp
+public static float DefaultReach = 4096f;
+```
+
+The reach a scope's space is clustered at unless [`SetReach`](#setreach) says otherwise: members closer than this are in one cluster, and clusters' members are at least this far apart in simulation space. 4,096 m: ships interact further than people on the ground, and at this reach the clusters still sit within a few kilometres of Unity's origin, where a float steps by under a millimetre (`docs/frame-clusters.md` D14, D22).
+
+### RecentreDistance [#recentredistance]
+
+```csharp
+public static float RecentreDistance = 8192f;
+```
+
+How far a cluster's claim may stand from Unity's origin before the cluster is placed again nearer it: past this, the far side of a claim is simulated less precisely than a millimetre (`docs/frame-clusters.md` D23).
+
+## Properties
+
+### Current [#current]
+
+```csharp
+public static ScopeCluster Current { get; }
+```
+
+The scope cluster code works in right now: inside an entity's callback, the cluster the entity's root container stands in (or, for an entity in a physics frame, the frame's carrier's); null outside, and on a client. [`ScopeFrame.Cell`](/docs/reference/world/scope-frame#cell) and [`ScopeFrame.OriginOffset`](/docs/reference/world/scope-frame#originoffset) answer for it.
+
+### Reposes [#reposes]
+
+```csharp
+public static long Reposes { get; }
+```
+
+How many root containers the last pass re-posed (moved to another cluster or with their cluster's origin).
+
+### Followed [#followed]
+
+```csharp
+public static long Followed { get; }
+```
+
+How many times an entity alone in its cluster took its cluster with it out of its claim (D15, D24).
+
+### Moved [#moved]
+
+```csharp
+public static long Moved { get; }
+```
+
+How many times an entity was moved to the cluster that owns where it went (D24).
+
+## Events
+
+### Reposed [#reposed]
+
+```csharp
+public static event Action<ScopeCluster, Vector3, IReadOnlyList<Container>> Reposed;
+```
+
+Raised on a worker after members of a scope were moved from one cluster's origin to another's, or a cluster's origin moved (`docs/frame-clusters.md` D25): the cluster they stand in now, how far they moved in simulation space, and which root containers moved. Each entity in them has had [`NetworkBehaviour.OnOriginShifted`](/docs/reference/core/network-behaviour#onoriginshifted). A move of the primary cluster's origin also raises [`ScopeFrame.Shifted`](/docs/reference/world/scope-frame#shifted).
+
+## Methods
+
+### SetReach [#setreach]
+
+```csharp
+public static void SetReach(ulong instanceId, float reach);
+```
+
+Set the reach scope `instanceId`'s space is clustered at ([`DefaultReach`](#defaultreach) by default). It takes effect at the next pass; a cluster's claim is in units of it. 0 or less puts the default back.
+
+| Parameter | Description |
+| --- | --- |
+| `instanceId` | The scope's isolation id. |
+| `reach` | The reach, in metres. |
+
+### ReachOf [#reachof]
+
+```csharp
+public static float ReachOf(ulong instanceId);
+```
+
+The reach scope `instanceId`'s space is clustered at.
+
+| Parameter | Description |
+| --- | --- |
+| `instanceId` | The scope's isolation id. |
+
+### IsClustered [#isclustered]
+
+```csharp
+public static bool IsClustered(ulong instanceId);
+```
+
+Whether scope `instanceId`'s space is simulated in several clusters on this worker.
+
+| Parameter | Description |
+| --- | --- |
+| `instanceId` | The scope's isolation id. |
+
+### ClustersOf [#clustersof]
+
+```csharp
+public static IReadOnlyList<ScopeCluster> ClustersOf(ulong instanceId);
+```
+
+The clusters scope `instanceId`'s space is simulated in here; empty when it has one origin.
+
+| Parameter | Description |
+| --- | --- |
+| `instanceId` | The scope's isolation id. |
+
+### ClusterOf [#clusterof]
+
+```csharp
+public static ScopeCluster ClusterOf(Component thing);
+```
+
+The scope cluster `thing` stands in: the cluster of its root container (the container at the bottom of its carrier chain); null when its scope has one origin, or it is in no container.
+
+| Parameter | Description |
+| --- | --- |
+| `thing` | An entity, a container, or anything under one. |

@@ -114,6 +114,8 @@ Define container volumes and look up their current worker assignments.
 | [PortalRefusal](/docs/reference/containers/portal-refusal) | Enum. Why a portal did not let an entity through, or leave a companion behind (docs/portals.md D17). |
 | [Portals](/docs/reference/containers/portals) | Static class. Lookup for portals (docs/portals.md D1): the Portal components on this process, on a client what the network gateway has told it about the portals near it, and the link poses between scopes (Map, Turn). |
 | [ReadinessHolds](/docs/reference/containers/readiness-holds) | Static class. The application's say in a portal link's readiness (docs/portals.md D10, condition 6): the worker that owns a container can hold it "not ready yet" while it does something the game needs done before anyone comes through, such as spawning... |
+| [ScopeCluster](/docs/reference/containers/scope-cluster) | Class. One group of a scope's root containers that a worker simulates about an origin of its own (docs/frame-clusters.md D21): the scope's root chunks, and whatever else stands directly in the scope's space, near each other. |
+| [ScopeClusters](/docs/reference/containers/scope-clusters) | Static class. A worker simulates the space of a scope in clusters (docs/frame-clusters.md D21 to D27, M5): its root containers (the scope's root chunks, and anything else standing directly in its space) are grouped by the same rule as a frame's member... |
 | [ScopePose](/docs/reference/containers/scope-pose) | Struct. Where a drawn scope stands against the anchor, the scope whose frame the local view's frame resolves to (docs/portals.md D40, Portals.Anchor): the composition, in double and about the faces, of the link poses along the portals from the a... |
 
 ## World partition
