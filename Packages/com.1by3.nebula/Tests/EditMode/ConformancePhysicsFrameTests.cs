@@ -236,7 +236,8 @@ namespace Nebula.Tests
         /// origin near it; the client put the frame's root at the identity pose for a prediction step, so it predicted at
         /// the frame's own coordinates, where floats are 8 to 16 mm apart, and every replay drifted centimetres from the
         /// worker: a walk there corrected 15 to 38 times every 5 s. Now the client's frame origin follows the predicted
-        /// entity by the worker's rule, the step runs about it, and the render pose comes back after.
+        /// entity by the worker's rule, its members carry it as a worker's do (D29, NEB-509), the step runs about it with
+        /// the root at the identity, and the render pose comes back after.
         /// </summary>
         [Test]
         public void AClientPredictsFarOutInAFrameAboutAnOriginNearThePawn()
@@ -250,10 +251,11 @@ namespace Nebula.Tests
             var far = new Vector3(3.2f, 117475.3f, 167757.8f);
             var chunk = new GameObject("chunk");
             _objects.Add(chunk);
-            chunk.transform.SetParent(frame.Root, false);
-            chunk.transform.SetLocalPositionAndRotation(new Vector3(0f, 117480f, 167760f), Quaternion.Euler(-55f, 0f, 0f));
+            var chunkLocal = new Vector3(0f, 117480f, 167760f);
+            chunk.transform.SetParent(frame.Root, false); // a member of the frame's one cluster, whose origin is still zero
+            chunk.transform.SetLocalPositionAndRotation(chunkLocal, Quaternion.Euler(-55f, 0f, 0f));
             var c = chunk.transform;
-            var start = Quaternion.Inverse(c.localRotation) * (far - c.localPosition);
+            var start = Quaternion.Inverse(c.localRotation) * (far - chunkLocal);
             var pawn = new GameObject("pawn");
             _objects.Add(pawn);
             pawn.transform.SetParent(c, false);
@@ -271,7 +273,8 @@ namespace Nebula.Tests
 
                 PhysicsFrames.BeginSimulation(box, pawn.transform);
                 Assert.That(Vector3.Distance(origin, frame.Origin), Is.LessThan(1e-3f), "the frame's origin moved to the pawn, snapped");
-                Assert.That(Vector3.Distance(-origin, frame.Root.position), Is.LessThan(1e-3f), "the root sits at the identity less the origin");
+                Assert.That(frame.Root.position.magnitude, Is.LessThan(1e-3f), "the root sits at the identity");
+                Assert.That(Vector3.Distance(chunkLocal - origin, c.localPosition), Is.LessThan(1e-3f), "and the chunk, a member, carries the origin");
                 Assert.AreEqual(Quaternion.identity, frame.Root.rotation);
                 Assert.IsTrue(PhysicsFrames.InSimulationPose(box));
                 Assert.That(pawn.transform.position.magnitude, Is.LessThan(PhysicsFrames.OriginShiftThreshold), "the pawn simulates near Unity's origin");
@@ -287,7 +290,7 @@ namespace Nebula.Tests
                     steps[i] = new Vector3((float)random.NextDouble() * 0.2f - 0.1f, (float)random.NextDouble() * 0.02f - 0.01f, (float)random.NextDouble() * 0.2f - 0.1f);
                 Vector3 WalkAbout(Vector3 at)
                 {
-                    frame.Root.position = -at;
+                    c.localPosition = (Double3.From(chunkLocal) - Double3.From(at)).ToVector3(); // the chunk as a process with that origin holds it
                     pawn.transform.localPosition = start;
                     foreach (var step in steps)
                     {
@@ -306,12 +309,12 @@ namespace Nebula.Tests
                 TestContext.WriteLine($"a second's walk at {far}: about the client's origin {Vector3.Distance(client, worker) * 1000f:0.000} mm from the worker, at the identity pose {Vector3.Distance(identity, worker) * 1000f:0.0} mm");
                 Assert.That(Vector3.Distance(client, worker), Is.LessThan(0.001f), "within a millimetre of the worker");
                 Assert.That(Vector3.Distance(identity, worker), Is.GreaterThan(0.01f), "the identity pose drifts centimetres from it");
-                frame.Root.position = -frame.Origin;
+                c.localPosition = (Double3.From(chunkLocal) - Double3.From(frame.Origin)).ToVector3();
                 pawn.transform.localPosition = start;
 
                 PhysicsFrames.EndSimulation();
                 Assert.IsFalse(PhysicsFrames.InSimulationPose(box));
-                Assert.That(Vector3.Distance(ship.transform.position, frame.Root.position), Is.LessThan(1e-3f), "back at the render pose");
+                Assert.That(Vector3.Distance(ship.transform.TransformPoint(frame.Origin), frame.Root.position), Is.LessThan(0.05f), "back at the render pose: the root where the origin is drawn");
                 Assert.That(Vector3.Distance(shown, pawn.transform.position), Is.LessThan(0.05f), "and the pawn drawn where it was");
 
                 // Without an entity to follow (or with one still near it) the origin stays where it is.
@@ -322,7 +325,7 @@ namespace Nebula.Tests
                 PhysicsFrames.EndSimulation();
                 PhysicsFrames.BeginSimulation(box);
                 Assert.AreEqual(kept, frame.Origin);
-                Assert.That(Vector3.Distance(-kept, frame.Root.position), Is.LessThan(1e-3f));
+                Assert.That(frame.Root.position.magnitude, Is.LessThan(1e-3f));
                 PhysicsFrames.EndSimulation();
             }
             finally
