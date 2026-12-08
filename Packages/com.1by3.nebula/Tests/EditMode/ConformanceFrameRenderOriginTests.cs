@@ -55,6 +55,7 @@ namespace Nebula.Tests
         [SetUp]
         public void SetUp()
         {
+            PhysicsFrames.ForgetFollowHold();
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _definition = ScriptableObject.CreateInstance<WorldDefinition>();
@@ -102,6 +103,7 @@ namespace Nebula.Tests
         public void TearDown()
         {
             PhysicsFrames.EndSimulation();
+            PhysicsFrames.ForgetFollowHold();
             PhysicsFrames.RenderAnchor = null;
             PhysicsFrames.ContentAnchor = null;
             PhysicsFrames.EndDrawing();
@@ -390,6 +392,81 @@ namespace Nebula.Tests
         /// so a predicted body's pose is bit for bit what the worker's layout gives it about the same origin (D1, D29), and
         /// the frame goes back to its turned drawn pose after. Over many frames of a turning planet.
         /// </summary>
+        /// <summary>
+        /// NEB-519: a client's frame origin moves at most once in a rendered frame, though its two anchors disagree for a
+        /// frame. The pawn is predicted in the planet's frame and the camera, the render anchor, is a scene root the game
+        /// places in <c>LateUpdate</c>, so after a teleport (the pawn 3 km on) and after a scope shift (the scope's origin
+        /// moved in <c>Update</c>, the camera not yet) the camera stands where it was for the rest of that frame. Before,
+        /// the prediction step moved the origin to the pawn and the release of the step, or the scope shift's own pose,
+        /// moved it back toward the stale camera, and the next step moved it again: three moves for one teleport, each
+        /// one re-posing every member.
+        /// </summary>
+        [Test]
+        public void TheClientsOriginMovesAtMostOnceAFrameWhenItsAnchorsDisagree()
+        {
+            var frame = PlanetFrame;
+            var box = _planet.Carried;
+            var chunk = InFrame(frame, "chunk", ChunkLocal, ChunkRotation);
+            var pawn = Under(chunk, "pawn", new Vector3(3.25f, 0.9f, -6.5f), Quaternion.identity);
+            var cameraObject = new GameObject("player-camera");
+            _objects.Add(cameraObject);
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false;
+            var cameras = new List<Camera> { camera };
+            AsClient();
+            PhysicsFrames.RenderAnchor = camera.transform;
+            _planet.transform.SetPositionAndRotation(-(Turn(0) * ChunkLocal), Turn(0));
+            int moves = 0;
+            frame.Shifted += _ => moves++;
+            var walk = new Vector3(1.5f, 0f, 0.4f) * Dt;
+            var perFrame = new List<int>();
+            void Frame(Action fixedUpdate, Action update)
+            {
+                int before = moves;
+                // FixedUpdate: what arrived (a teleport, a correction), then a prediction step, the frame held at its
+                // simulation pose (HoldThroughFixedSteps).
+                fixedUpdate?.Invoke();
+                PhysicsFrames.BeginSimulation(box, pawn);
+                pawn.localPosition += walk;
+                PhysicsFrames.EndSimulation(true);
+                // PreUpdate: the held frame released.
+                PhysicsFrames.ReleaseSimulationPose();
+                // Update: the game's own work, then NebulaClient poses its frames.
+                update?.Invoke();
+                PhysicsFrames.PoseForRender();
+                // LateUpdate: the game's camera rig.
+                camera.transform.position = pawn.position + pawn.rotation * new Vector3(0f, 1.7f, -3f);
+                PhysicsFrames.BeginDrawing(cameras);
+                PhysicsFrames.EndDrawing();
+                perFrame.Add(moves - before);
+            }
+            for (int i = 0; i < 10; i++) Frame(null, null);
+            Assume.That(perFrame.GetRange(5, 5).TrueForAll(n => n == 0), "settled before the teleport");
+            moves = 0;
+
+            // A teleport: the pawn 3 km on along its chunk, before the step.
+            var origin = frame.Origin;
+            perFrame.Clear();
+            Frame(() => pawn.localPosition += new Vector3(3000f, 0f, 0f), null);
+            for (int i = 0; i < 5; i++) Frame(null, null);
+            var teleport = string.Join(", ", perFrame);
+            int teleportMoves = moves;
+            var moved = frame.Origin - origin;
+
+            // The scope's origin moved in Update (a game's origin rule), the camera still where it was drawn.
+            moves = 0;
+            perFrame.Clear();
+            var cell = _grid.Frame.Cell;
+            Frame(null, () => _grid.ShiftOrigin(cell + new Vector3Int(1, 0, -1)));
+            for (int i = 0; i < 5; i++) Frame(null, null);
+            var scopeShift = string.Join(", ", perFrame);
+            TestContext.WriteLine($"teleport: origin moves per frame {teleport}, origin moved {Length(moved):0} m; scope shift: {scopeShift}");
+            Assert.That(teleportMoves, Is.EqualTo(1), $"a teleport moves the origin once (per frame: {teleport})");
+            Assert.That(Length(moved), Is.GreaterThan(2000f), "to the pawn's new place");
+            Assert.That(moves, Is.EqualTo(0), $"a scope shift with the camera not yet placed moves no frame's origin (per frame: {scopeShift})");
+            Assert.That(Length(frame.LocalOf(pawn) - frame.Origin), Is.LessThan(PhysicsFrames.OriginShiftThreshold), "the origin is near the pawn");
+        }
+
         [Test]
         public void PredictionStaysExactUnderARenderOrigin()
         {
