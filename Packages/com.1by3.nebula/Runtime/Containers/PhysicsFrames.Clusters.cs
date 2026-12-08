@@ -1,0 +1,871 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Nebula
+{
+    // Frame clusters (docs/frame-clusters.md, M2): a worker simulates each group of far-apart members of a frame in a
+    // cluster of its own, each with its own scene and floating origin. The pass that keeps them grouped, the moves
+    // between them, and the current cluster the frame-wide members answer for.
+    public static partial class PhysicsFrames
+    {
+        /// <summary>
+        /// The cluster the frame-wide members of its frame (<see cref="PhysicsFrame.Root"/>, <see cref="PhysicsFrame.Scene"/>,
+        /// <see cref="PhysicsFrame.PhysicsScene"/>, <see cref="PhysicsFrame.Origin"/>, the conversions) answer for, and of
+        /// every frame around it for the cluster its carrier stands in (<c>docs/frame-clusters.md</c> D7). A worker sets it
+        /// around every callback it makes for an entity (<see cref="NetworkBehaviour.NetworkTick"/>,
+        /// <see cref="NetworkBehaviour.RemoteTick"/>, RPC handlers, <see cref="NetworkBehaviour.OnOriginShifted"/>, spawn
+        /// and despawn, the crossing policy, handover) to the cluster the entity is in, so a behaviour that works on its own
+        /// entity and what is near it reads the right scene and origin without naming one. Null outside those callbacks: a
+        /// frame then answers for its cluster with the most authoritative entities. Always null on a client, which keeps
+        /// one cluster per frame.
+        /// </summary>
+        public static FrameCluster Current { get; internal set; }
+
+        /// <summary>
+        /// How often, in worker ticks, each frame's clusters are brought up to date (<see cref="ClusterPass"/>): members
+        /// regrouped, clusters merged and split, origins moved. Default 8.
+        /// </summary>
+        public static int ClusterPassTicks = 8;
+
+        /// <summary>
+        /// The largest cluster on this worker at the last pass: the longest side, in metres, of the box around one
+        /// cluster's members (<c>docs/frame-clusters.md</c> D5). A cluster is never cut, so a chain of members closer
+        /// than <see cref="PhysicsFrame.ClusterReach"/> to each other is one long cluster, simulated less precisely at its
+        /// ends; this makes that case visible. Past <see cref="ClusterExtentWarning"/> the worker logs a warning, at most
+        /// once a minute per frame.
+        /// </summary>
+        public static double LargestClusterExtent { get; private set; }
+
+        /// <summary>The cluster size, in metres, past which the worker warns (<see cref="LargestClusterExtent"/>): 16 km, where floats are 2 mm apart at the ends.</summary>
+        public static float ClusterExtentWarning = 16384f;
+
+        /// <summary>What <see cref="Enter(NetworkIdentity)"/> and <see cref="Enter(FrameCluster)"/> return: disposing it puts the previous current cluster back.</summary>
+        internal readonly struct CurrentScope : IDisposable
+        {
+            private readonly FrameCluster _previous;
+            private readonly bool _set;
+
+            internal CurrentScope(FrameCluster previous)
+            {
+                _previous = previous;
+                _set = true;
+            }
+
+            public void Dispose()
+            {
+                if (_set) Current = _previous != null && _previous.Released ? null : _previous;
+            }
+        }
+
+        /// <summary>Make <paramref name="cluster"/> current until the returned scope is disposed.</summary>
+        internal static CurrentScope Enter(FrameCluster cluster)
+        {
+            var scope = new CurrentScope(Current);
+            Current = cluster;
+            return scope;
+        }
+
+        /// <summary>
+        /// Make the cluster <paramref name="entity"/> is simulated in current until the returned scope is disposed (none,
+        /// for an entity in no frame). Does nothing on a client.
+        /// </summary>
+        internal static CurrentScope Enter(NetworkIdentity entity)
+        {
+            if (RendersFrames || ReferenceEquals(entity, null) || entity == null) return default;
+            return Enter(SimulationClusterOf(entity));
+        }
+
+        /// <summary>The cluster of its own space's frame <paramref name="entity"/> is simulated in, or null in no frame.</summary>
+        internal static FrameCluster SimulationClusterOf(NetworkIdentity entity)
+        {
+            var space = entity.Space;
+            var frame = space != null ? space.Frame : null;
+            if (frame == null) return null;
+            var clusters = frame.Clusters;
+            return clusters.Count == 1 ? clusters[0] : frame.ClusterOf(entity) ?? frame.Primary;
+        }
+
+        /// <summary>The cluster <paramref name="frame"/>'s frame-wide members answer for now (see <see cref="Current"/>).</summary>
+        internal static FrameCluster ClusterFor(PhysicsFrame frame)
+        {
+            var current = Current;
+            if (current != null && !current.Released)
+            {
+                if (current.Frame == frame) return current;
+                int hops = 0;
+                for (var s = current.Frame.Owner; s != null && hops <= ContainerRegistry.ChainBound; s = s.Space, hops++)
+                {
+                    if (s.Space == null || s.Space.Frame != frame) continue;
+                    var c = frame.ClusterUnder(s.transform);
+                    if (c != null) return c;
+                    break;
+                }
+            }
+            return frame.Primary;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="c"/> is reporting contacts again because its entity just changed cluster
+        /// (<c>docs/frame-clusters.md</c> D10): true during the worker tick of the change and the tick after it. Unity
+        /// raises <c>OnCollisionEnter</c> and <c>OnTriggerEnter</c> again on the first step after a body moves to another
+        /// physics scene, for everything it was already touching; a handler that must act once per real entry (a damage
+        /// zone, a pickup) ignores the call while this is true.
+        /// </summary>
+        /// <param name="c">The entity, or any component on it or under it.</param>
+        public static bool IsReentry(Component c)
+        {
+            if (c == null) return false;
+            var id = c as NetworkIdentity;
+            if (id == null) id = c.GetComponentInParent<NetworkIdentity>();
+            if (id == null || !id.HasChangedCluster) return false;
+            uint since = NetworkTime.Tick - id.ChangedClusterAtTick;
+            return since <= 1;
+        }
+
+        /// <summary>Whether this process may give <paramref name="frame"/> more clusters: a worker with real physics scenes to put them in.</summary>
+        private static bool CanAddClusters(PhysicsFrame frame) =>
+            FrameCluster.MembersCarryOrigin && frame.OwnsScene && (Application.isPlaying || SceneFactory != null);
+
+        private static Vector3Int CellOf(Double3 p, double reach) =>
+            new Vector3Int((int)Math.Floor(p.X / reach), (int)Math.Floor(p.Y / reach), (int)Math.Floor(p.Z / reach));
+
+        private static double ReachOf(PhysicsFrame frame) => Math.Max(1.0, frame.ClusterReach);
+
+        /// <summary>
+        /// The most cells one member occupies by its box (<see cref="CellsOfMember"/>): a member container larger than
+        /// that (16 cells a side, 32 km at the default reach) occupies only the cell of its centre.
+        /// </summary>
+        private const int MaxMemberCells = 4096;
+
+        private static readonly List<Vector3Int> _memberCells = new List<Vector3Int>();
+
+        /// <summary>
+        /// The cells a member at frame-local <paramref name="p"/> occupies (D3): the cell of its position and, for a
+        /// member that is a container, every cell its box overlaps. Two members closer than the reach must share a
+        /// cluster, and a container kilometres across (a planet's leased octant) is close to everything along its faces,
+        /// not only to what is near its centre.
+        /// </summary>
+        private static void CellsOfMember(Transform t, Double3 p, double reach, List<Vector3Int> into)
+        {
+            into.Clear();
+            var cell = CellOf(p, reach);
+            into.Add(cell);
+            if (t == null || !t.TryGetComponent<Container>(out var box)) return;
+            var h = box.Size * 0.5f;
+            if (h.x <= 0f && h.y <= 0f && h.z <= 0f) return;
+            var r = t.localRotation;
+            var ax = r * new Vector3(h.x, 0f, 0f);
+            var ay = r * new Vector3(0f, h.y, 0f);
+            var az = r * new Vector3(0f, 0f, h.z);
+            var e = new Double3(
+                Math.Abs(ax.x) + Math.Abs(ay.x) + Math.Abs(az.x),
+                Math.Abs(ax.y) + Math.Abs(ay.y) + Math.Abs(az.y),
+                Math.Abs(ax.z) + Math.Abs(ay.z) + Math.Abs(az.z));
+            var c = p + Double3.From(r * box.Center);
+            var lo = CellOf(c - e, reach);
+            var hi = CellOf(c + e, reach);
+            long n = (long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+            if (n <= 1 || n > MaxMemberCells) return;
+            for (int x = lo.x; x <= hi.x; x++)
+                for (int y = lo.y; y <= hi.y; y++)
+                    for (int z = lo.z; z <= hi.z; z++)
+                    {
+                        var k = new Vector3Int(x, y, z);
+                        if (k != cell) into.Add(k);
+                    }
+        }
+
+        /// <summary>Work out a cluster's cells from its members when they are not known.</summary>
+        private static void EnsureCells(FrameCluster c)
+        {
+            if (!c.CellsDirty) return;
+            c.CellsDirty = false;
+            c.Cells.Clear();
+            if (c.Root == null) return;
+            double reach = ReachOf(c.Frame);
+            for (int i = 0; i < c.Root.childCount; i++)
+            {
+                var t = c.Root.GetChild(i);
+                CellsOfMember(t, c.MemberOrigin + t.localPosition, reach, _memberCells);
+                for (int k = 0; k < _memberCells.Count; k++) c.Cells.Add(_memberCells[k]);
+            }
+            _memberCells.Clear();
+        }
+
+        /// <summary>A member of <paramref name="cluster"/> stands at <paramref name="frameLocal"/>: its cell is the cluster's until the next pass.</summary>
+        internal static void NoteCell(PhysicsFrame frame, FrameCluster cluster, Double3 frameLocal)
+        {
+            if (!cluster.CellsDirty) cluster.Cells.Add(CellOf(frameLocal, ReachOf(frame)));
+        }
+
+        /// <summary><see cref="NoteCell(PhysicsFrame, FrameCluster, Double3)"/> for member <paramref name="t"/>: every cell it occupies.</summary>
+        internal static void NoteCells(PhysicsFrame frame, FrameCluster cluster, Transform t, Double3 frameLocal)
+        {
+            if (cluster.CellsDirty) return;
+            CellsOfMember(t, frameLocal, ReachOf(frame), _memberCells);
+            for (int k = 0; k < _memberCells.Count; k++) cluster.Cells.Add(_memberCells[k]);
+            _memberCells.Clear();
+        }
+
+        /// <summary>
+        /// A member container's box was set or changed after it was placed (a runtime container gets its size once it
+        /// stands in its parent's frame): if the box reaches a cluster its own cluster does not, it joins that one now,
+        /// as it would at the next pass.
+        /// </summary>
+        internal static void FitMember(PhysicsFrame frame, Transform t)
+        {
+            if (frame == null || t == null || frame.Root == null || !MayChangeCluster(frame)) return;
+            var own = frame.ClusterOfRoot(t.parent);
+            if (own == null) return;
+            var at = own.Anchors.TryGetValue(t, out var anchor) && anchor.Written.Equals(t.localPosition) ? anchor.FrameLocal : own.MemberOrigin + t.localPosition;
+            var cluster = ClusterForMember(frame, at, t);
+            if (cluster != own) MoveToCluster(frame, t, cluster);
+            NoteCells(frame, cluster, t, at);
+        }
+
+        /// <summary>See <see cref="PhysicsFrame.ClusterAt(Double3)"/>.</summary>
+        internal static FrameCluster ClusterNear(PhysicsFrame frame, Double3 frameLocal)
+        {
+            var clusters = frame.Clusters;
+            if (clusters.Count == 1 && !CanAddClusters(frame)) return clusters[0];
+            _nearCells.Clear();
+            _nearCells.Add(CellOf(frameLocal, ReachOf(frame)));
+            return ClusterNear(frame, _nearCells, null);
+        }
+
+        private static readonly List<Vector3Int> _nearCells = new List<Vector3Int>();
+
+        /// <summary>The cluster other than <paramref name="except"/> that owns one of <paramref name="cells"/>, else one touching one of them.</summary>
+        private static FrameCluster ClusterNear(PhysicsFrame frame, List<Vector3Int> cells, FrameCluster except)
+        {
+            var clusters = frame.Clusters;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                if (clusters[i] == except) continue;
+                EnsureCells(clusters[i]);
+                for (int k = 0; k < cells.Count; k++)
+                    if (clusters[i].Cells.Contains(cells[k])) return clusters[i];
+            }
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                if (clusters[i] == except) continue;
+                for (int k = 0; k < cells.Count; k++)
+                    if (Touches(clusters[i], cells[k])) return clusters[i];
+            }
+            return null;
+        }
+
+        private static bool Touches(FrameCluster c, Vector3Int cell)
+        {
+            if (c.Cells.Count == 0) return false;
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    for (int z = -1; z <= 1; z++)
+                        if (c.Cells.Contains(new Vector3Int(cell.x + x, cell.y + y, cell.z + z))) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The cluster a member placed at <paramref name="frameLocal"/> belongs in between passes (<c>docs/frame-clusters.md</c>
+        /// §3): <paramref name="member"/>'s own cluster while that is near the point, else the cluster that owns the
+        /// point's cell or one touching it (any cell a member container's box overlaps counts), else an empty cluster,
+        /// else a new one about the point. A member alone in its cluster stays there until it reaches another: its
+        /// cluster follows it.
+        /// </summary>
+        internal static FrameCluster ClusterForMember(PhysicsFrame frame, Double3 frameLocal, Transform member)
+        {
+            var clusters = frame.Clusters;
+            if (clusters.Count == 1 && !CanAddClusters(frame)) return clusters[0];
+            var own = member != null ? frame.ClusterOfRoot(member.parent) : null;
+            var cells = new List<Vector3Int>(1);
+            CellsOfMember(member, frameLocal, ReachOf(frame), cells);
+            bool alone = own != null && OnlyMember(own, member);
+            if (own != null && !alone)
+            {
+                EnsureCells(own);
+                for (int k = 0; k < cells.Count; k++)
+                    if (own.Cells.Contains(cells[k]) || Touches(own, cells[k])) return own;
+            }
+            var near = ClusterNear(frame, cells, own);
+            if (near != null) return near;
+            // A member alone in its cluster stays there: its cluster follows it.
+            if (alone) return own;
+            for (int i = 0; i < clusters.Count; i++)
+                if (clusters[i].Root != null && clusters[i].Root.childCount == 0) return clusters[i];
+            return NewCluster(frame, frameLocal);
+        }
+
+        /// <summary>Whether a member of <paramref name="frame"/> placed somewhere may land in another cluster than its own on this process.</summary>
+        internal static bool MayChangeCluster(PhysicsFrame frame) => frame.Clusters.Count > 1 || CanAddClusters(frame);
+
+        /// <summary>
+        /// Put <paramref name="t"/>, which stands directly in <paramref name="frame"/>, at the frame-local pose
+        /// (<paramref name="frameLocal"/>, <paramref name="localRotation"/>): in the cluster that owns that place, moving
+        /// it there first (as a cluster change: its bodies keep their motion) when that is another than its own.
+        /// </summary>
+        internal static void PlaceMember(PhysicsFrame frame, Transform t, Double3 frameLocal, Quaternion localRotation)
+        {
+            var cluster = ClusterForMember(frame, frameLocal, t);
+            var from = frame.ClusterOfRoot(t.parent);
+            if (from != null && from != cluster) MoveToCluster(frame, t, cluster);
+            else if (t.parent != cluster.Root) t.SetParent(cluster.Root, false);
+            t.SetLocalPositionAndRotation(cluster.ToMember(frameLocal), localRotation);
+            NoteCells(frame, cluster, t, frameLocal);
+        }
+
+        private static bool OnlyMember(FrameCluster c, Transform member) => c.Root != null && c.Root.childCount == 1 && member != null && member.parent == c.Root;
+
+        /// <summary>A new cluster of <paramref name="frame"/>, in a scene of its own, its origin about <paramref name="near"/>.</summary>
+        private static FrameCluster NewCluster(PhysicsFrame frame, Double3 near)
+        {
+            var c = new FrameCluster(frame);
+            c.Scene = TakeScene(out bool owns);
+            c.OwnsScene = owns;
+            var root = new GameObject($"Frame: {(frame.Owner != null ? frame.Owner.ContainerId : "-")} [{frame.Clusters.Count}]");
+            if (c.Scene.IsValid()) SceneManager.MoveGameObjectToScene(root, c.Scene);
+            c.Root = root.transform;
+            double step = Math.Max(1.0, OriginShiftStep);
+            var origin = new Double3(Math.Round(near.X / step) * step, Math.Round(near.Y / step) * step, Math.Round(near.Z / step) * step);
+            if (frame.KeepOriginLevel) origin.Y = frame.Primary.Origin.Y;
+            c.Origin = origin;
+            c.MemberOrigin = origin;
+            c.CellsDirty = false;
+            frame.AddCluster(c);
+            frame._primary = null; // counted again on the next ask
+            return c;
+        }
+
+        /// <summary>Give back a cluster that holds nothing (never the frame's first, which carries its pivot).</summary>
+        private static void ReleaseCluster(FrameCluster c)
+        {
+            var frame = c.Frame;
+            if (frame.Clusters.Count < 2 || frame.Clusters[0] == c) return;
+            if (Current == c) Current = null;
+            frame.RemoveCluster(c);
+            if (frame._primary == c) frame._primary = null;
+            c.Released = true;
+            c.Anchors.Clear();
+            c.Cells.Clear();
+            if (c.Root != null) Destroy(c.Root.gameObject);
+            c.Root = null;
+            if (c.OwnsScene) ReturnScene(c.Scene);
+            c.Scene = default;
+        }
+
+        private struct MovedBody
+        {
+            public Rigidbody Body;
+            public Vector3 Linear, Angular;
+            public bool Sleeping;
+        }
+
+        private struct MovedEntity
+        {
+            public NetworkIdentity Entity;
+            public FrameCluster From;
+        }
+
+        private static readonly List<Rigidbody> _bodyScratch = new List<Rigidbody>();
+        private static readonly List<NetworkIdentity> _idScratch = new List<NetworkIdentity>();
+
+        /// <summary>Move one member of <paramref name="frame"/> into cluster <paramref name="to"/> (see <see cref="MoveToCluster(PhysicsFrame, List{Transform}, FrameCluster)"/>).</summary>
+        internal static void MoveToCluster(PhysicsFrame frame, Transform member, FrameCluster to)
+        {
+            var batch = new List<Transform>(1) { member };
+            MoveToCluster(frame, batch, to);
+        }
+
+        /// <summary>
+        /// Move <paramref name="members"/> (direct children of other clusters' roots of <paramref name="frame"/>) into
+        /// cluster <paramref name="to"/> as one batch (<c>docs/frame-clusters.md</c> §3): their frame-local poses are kept
+        /// exactly, every body under them keeps its velocities and a sleeping one stays asleep, and every entity under them
+        /// has its pose history and interpolation moved by the change of origin and hears
+        /// <see cref="NetworkBehaviour.OnOriginShifted"/> (and <see cref="NetworkBehaviour.OnPhysicsSceneChanged"/>). Worker
+        /// only, at a point in the tick where nothing is queued in PhysX (after the scenes stepped).
+        /// </summary>
+        internal static void MoveToCluster(PhysicsFrame frame, List<Transform> members, FrameCluster to)
+        {
+            if (members.Count == 0 || to == null || to.Root == null) return;
+            // Nested calls (a behaviour that moves something from OnOriginShifted) use their own lists.
+            var bodies = new List<MovedBody>();
+            var entities = new List<MovedEntity>();
+            var froms = new List<FrameCluster>(2);
+            // 1. The bodies' motion and sleep, and the entities, before anything moves.
+            for (int m = 0; m < members.Count; m++)
+            {
+                var member = members[m];
+                var from = member != null ? frame.ClusterOfRoot(member.parent) : null;
+                if (from == null || from == to) continue;
+                member.GetComponentsInChildren(true, _bodyScratch);
+                for (int i = 0; i < _bodyScratch.Count; i++)
+                {
+                    var b = _bodyScratch[i];
+                    bodies.Add(new MovedBody
+                    {
+                        Body = b,
+                        Linear = b.isKinematic ? Vector3.zero : b.linearVelocity,
+                        Angular = b.isKinematic ? Vector3.zero : b.angularVelocity,
+                        Sleeping = b.IsSleeping(),
+                    });
+                }
+                member.GetComponentsInChildren(true, _idScratch);
+                for (int i = 0; i < _idScratch.Count; i++) entities.Add(new MovedEntity { Entity = _idScratch[i], From = from });
+            }
+            _bodyScratch.Clear();
+            _idScratch.Clear();
+            if (bodies.Count == 0 && entities.Count == 0 && !AnyFrom(frame, members, to)) return;
+            // 2. Carriers among them keep their motion samples (D14).
+            BeginRebase();
+            var scene = to.Root.gameObject.scene;
+            // 3. Each member into the new scene, under the new root, at its exact frame-local point.
+            for (int m = 0; m < members.Count; m++)
+            {
+                var member = members[m];
+                var from = member != null ? frame.ClusterOfRoot(member.parent) : null;
+                if (from == null || from == to) continue;
+                if (!froms.Contains(from)) froms.Add(from);
+                member.GetLocalPositionAndRotation(out var local, out var rotation);
+                bool anchored = from.Anchors.TryGetValue(member, out var anchor) && anchor.Written.Equals(local);
+                var at = anchored ? anchor.FrameLocal : from.MemberOrigin + local;
+                from.Anchors.Remove(member);
+                member.SetParent(null, false);
+                if (scene.IsValid() && member.gameObject.scene != scene) SceneManager.MoveGameObjectToScene(member.gameObject, scene);
+                member.SetParent(to.Root, false);
+                var written = to.ToMember(at);
+                member.SetLocalPositionAndRotation(written, rotation);
+                if (anchored) to.Anchors[member] = new FrameCluster.Anchor { FrameLocal = at, Written = written };
+                NoteCells(frame, to, member, at);
+            }
+            // 4. One sync.
+            Physics.SyncTransforms();
+            // 5. The bodies' motion back; the sleepers asleep again (a move to another scene wakes every body, §9).
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                var b = bodies[i];
+                if (b.Body == null) continue;
+                if (!b.Body.isKinematic)
+                {
+                    b.Body.linearVelocity = b.Linear;
+                    b.Body.angularVelocity = b.Angular;
+                }
+                if (b.Sleeping) b.Body.Sleep();
+            }
+            // 6. The entities' cached simulation-space positions follow, and their behaviours hear of it.
+            uint tick = NetworkTime.Tick;
+            for (int i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (e.Entity == null) continue;
+                var delta = (e.From.MemberOrigin - to.MemberOrigin).ToVector3();
+                e.Entity.ChangedCluster(e.From, to, delta, tick);
+            }
+            // 7.
+            frame._primary = null; // counted again on the next ask
+            EndRebase();
+            ContainerRegistry.RefreshCaches();
+            for (int i = 0; i < froms.Count; i++) frame.RaiseClusterChanged(froms[i], to);
+        }
+
+        private static bool AnyFrom(PhysicsFrame frame, List<Transform> members, FrameCluster to)
+        {
+            for (int m = 0; m < members.Count; m++)
+            {
+                var from = members[m] != null ? frame.ClusterOfRoot(members[m].parent) : null;
+                if (from != null && from != to) return true;
+            }
+            return false;
+        }
+
+        // ---- the pass (docs/frame-clusters.md §3)
+
+        private struct PassMember
+        {
+            public Transform Transform;
+            public FrameCluster Cluster;
+            public Double3 Position;
+            public int Cell;
+            /// <summary>The member's first entry (a member container has one per cell of its box): it alone is counted and moved.</summary>
+            public bool First;
+        }
+
+        private static readonly List<PassMember> _pass = new List<PassMember>();
+        private static readonly Dictionary<Vector3Int, int> _cellIndex = new Dictionary<Vector3Int, int>();
+        private static readonly List<Vector3Int> _cells = new List<Vector3Int>();
+        private static readonly List<FrameCluster> _cellCluster = new List<FrameCluster>();
+        private static readonly List<bool> _cellMixed = new List<bool>();
+        private static readonly List<int> _union = new List<int>();
+        private static readonly List<Collider> _colliderScratch = new List<Collider>();
+
+        /// <summary>
+        /// Worker: bring each frame's clusters up to date, every <see cref="ClusterPassTicks"/> ticks per frame
+        /// (<c>docs/frame-clusters.md</c> §3). Members are hashed to cells of <see cref="PhysicsFrame.ClusterReach"/>;
+        /// clusters whose cells touch merge into the one with the most colliders (D11), a cluster whose parts have two
+        /// empty cells between them splits and its largest part stays; then each cluster's origin follows the centre of its
+        /// members' bounds, or of the authoritative entities among and in them when there are any (D19), and that step
+        /// runs every tick, between passes too. Runs after the scenes stepped and the frames' motion was sampled, when
+        /// nothing is queued in PhysX. A frame whose members all lie in one group of touching cells (every small frame)
+        /// costs a bounds check.
+        /// </summary>
+        internal static void ClusterPass()
+        {
+            if (RendersFrames || Frames.Count == 0) return;
+            PruneDestroyed();
+            int every = Math.Max(1, ClusterPassTicks);
+            double largest = 0.0;
+            for (int i = 0; i < Frames.Count; i++)
+            {
+                var frame = Frames[i];
+                if (frame.Owner == null || frame.Clusters[0].Root == null) continue;
+                if (++frame.SincePass >= every)
+                {
+                    frame.SincePass = 0;
+                    PassOver(frame);
+                }
+                else
+                {
+                    // Between passes each cluster's origin still follows what it simulates every tick, as the frame's
+                    // did before clusters; only the regrouping waits for the pass.
+                    if (ReleaseEmpty(frame) > 1) frame._primary = null; // authority changes between passes too
+                    using (Enter((FrameCluster)null)) Origins(frame);
+                }
+                largest = Math.Max(largest, frame.LargestExtent);
+            }
+            LargestClusterExtent = largest;
+        }
+
+        /// <summary>Give back the clusters after the first that hold nothing (D13); how many clusters are left.</summary>
+        private static int ReleaseEmpty(PhysicsFrame frame)
+        {
+            var clusters = frame.Clusters;
+            for (int c = clusters.Count - 1; c > 0; c--)
+                if (clusters[c].Root == null || clusters[c].Root.childCount == 0) ReleaseCluster(clusters[c]);
+            return clusters.Count;
+        }
+
+        /// <summary>Run the pass over one frame now (tests; the worker goes through <see cref="ClusterPass"/>).</summary>
+        internal static void PassOver(PhysicsFrame frame)
+        {
+            using (Enter((FrameCluster)null)) Pass(frame);
+        }
+
+        private static void Pass(PhysicsFrame frame)
+        {
+            double reach = ReachOf(frame);
+            var clusters = frame.Clusters;
+            _pass.Clear();
+            _cellIndex.Clear();
+            _cells.Clear();
+            _cellCluster.Clear();
+            _cellMixed.Clear();
+            // A cluster left with no members goes, its scene back to the pool (D13).
+            for (int c = clusters.Count - 1; c > 0; c--)
+                if (clusters[c].Root == null || clusters[c].Root.childCount == 0) ReleaseCluster(clusters[c]);
+            // 1. Hash every member to its cell.
+            for (int c = 0; c < clusters.Count; c++)
+            {
+                var cluster = clusters[c];
+                cluster.Cells.Clear();
+                cluster.CellsDirty = false;
+                var root = cluster.Root;
+                if (root == null) continue;
+                for (int m = 0; m < root.childCount; m++)
+                {
+                    var t = root.GetChild(m);
+                    var p = cluster.MemberOrigin + t.localPosition;
+                    // A member container occupies every cell its box overlaps: one entry each, the first its own.
+                    CellsOfMember(t, p, reach, _memberCells);
+                    for (int k = 0; k < _memberCells.Count; k++)
+                    {
+                        var cell = _memberCells[k];
+                        cluster.Cells.Add(cell);
+                        if (!_cellIndex.TryGetValue(cell, out int index))
+                        {
+                            index = _cells.Count;
+                            _cellIndex[cell] = index;
+                            _cells.Add(cell);
+                            _cellCluster.Add(cluster);
+                            _cellMixed.Add(false);
+                        }
+                        else if (_cellCluster[index] != cluster) _cellMixed[index] = true;
+                        _pass.Add(new PassMember { Transform = t, Cluster = cluster, Position = p, Cell = index, First = k == 0 });
+                    }
+                }
+                _memberCells.Clear();
+            }
+            // 2 and 3, unless every member is in one cluster in cells that all touch (every small frame).
+            if (CanAddClusters(frame) && _cells.Count > 1 && !OneTouchingGroup(clusters.Count)) Regroup(frame);
+            _pass.Clear();
+            Origins(frame);
+            // The frame answers for its cluster with the most authoritative entities when no cluster is current.
+            if (clusters.Count > 1) CountAuthoritative(frame);
+            else frame._primary = null;
+        }
+
+        /// <summary>Step 4 of the pass: each cluster's origin about the centre of its bounds (D19), and the extent warning.</summary>
+        private static void Origins(PhysicsFrame frame)
+        {
+            var clusters = frame.Clusters;
+            frame.LargestExtent = 0.0;
+            for (int c = 0; c < clusters.Count; c++)
+            {
+                var cluster = clusters[c];
+                if (cluster.Root == null || cluster.Root.childCount == 0) continue;
+                Bounds(cluster, out var min, out var max);
+                var centre = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
+                frame.LargestExtent = Math.Max(frame.LargestExtent, Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)));
+                if (NextOrigin(cluster, centre, out var origin)) ShiftOrigin(cluster, origin);
+            }
+            if (frame.LargestExtent > ClusterExtentWarning && Time.realtimeSinceStartup - frame.WarnedAt > 60f)
+            {
+                frame.WarnedAt = Time.realtimeSinceStartup;
+                NebulaLog.Warn($"{frame} has a cluster {frame.LargestExtent / 1000.0:0.0} km across: members closer than its ClusterReach ({frame.ClusterReach:0} m) to each other are never cut apart, and the ends of a cluster this long are simulated at a few millimetres' precision (docs/frame-clusters.md D5).");
+            }
+        }
+
+        /// <summary>Whether every member is in one cluster, in cells that all touch (the box around them is at most two cells on a side).</summary>
+        private static bool OneTouchingGroup(int clusterCount)
+        {
+            if (clusterCount != 1) return false;
+            var min = _cells[0];
+            var max = min;
+            for (int i = 1; i < _cells.Count; i++)
+            {
+                min = Vector3Int.Min(min, _cells[i]);
+                max = Vector3Int.Max(max, _cells[i]);
+            }
+            var span = max - min;
+            return span.x <= 1 && span.y <= 1 && span.z <= 1;
+        }
+
+        private static int Find(int a)
+        {
+            while (_union[a] != a)
+            {
+                _union[a] = _union[_union[a]];
+                a = _union[a];
+            }
+            return a;
+        }
+
+        private static void Union(int a, int b)
+        {
+            a = Find(a);
+            b = Find(b);
+            if (a != b) _union[Math.Max(a, b)] = Math.Min(a, b);
+        }
+
+        /// <summary>Steps 1 to 3 of the pass for a frame whose members are not all in one touching group.</summary>
+        private static void Regroup(PhysicsFrame frame)
+        {
+            // Label the groups: cells that touch always connect (a merge, D4); cells two apart stay connected while one
+            // cluster holds both (a split needs two empty cells between the parts).
+            _union.Clear();
+            for (int i = 0; i < _cells.Count; i++) _union.Add(i);
+            for (int i = 0; i < _cells.Count; i++)
+            {
+                var cell = _cells[i];
+                for (int x = 0; x <= 2; x++)
+                    for (int y = -2; y <= 2; y++)
+                        for (int z = -2; z <= 2; z++)
+                        {
+                            // Each pair once: only neighbours after this cell in (x, y, z) order.
+                            if (x == 0 && (y < 0 || (y == 0 && z <= 0))) continue;
+                            if (!_cellIndex.TryGetValue(new Vector3Int(cell.x + x, cell.y + y, cell.z + z), out int j)) continue;
+                            bool touching = x <= 1 && Math.Abs(y) <= 1 && Math.Abs(z) <= 1;
+                            if (touching || _cellCluster[i] == _cellCluster[j] || _cellMixed[i] || _cellMixed[j]) Union(i, j);
+                        }
+            }
+            // Map groups to clusters: a group holding several clusters is a merge; a cluster in several groups a split.
+            var groupClusters = new Dictionary<int, List<FrameCluster>>();
+            var clusterGroups = new Dictionary<FrameCluster, List<int>>();
+            for (int i = 0; i < _pass.Count; i++)
+            {
+                int g = Find(_pass[i].Cell);
+                var c = _pass[i].Cluster;
+                if (!groupClusters.TryGetValue(g, out var cs)) groupClusters[g] = cs = new List<FrameCluster>(1);
+                if (!cs.Contains(c)) cs.Add(c);
+                if (!clusterGroups.TryGetValue(c, out var gs)) clusterGroups[c] = gs = new List<int>(1);
+                if (!gs.Contains(g)) gs.Add(g);
+            }
+            bool any = false;
+            foreach (var kv in groupClusters) if (kv.Value.Count > 1) { any = true; break; }
+            if (!any) foreach (var kv in clusterGroups) if (kv.Value.Count > 1) { any = true; break; }
+            if (!any) return;
+
+            // What moving costs is the collider GameObjects under what moves (D11): counted now, per cluster and group.
+            var colliders = new Dictionary<(FrameCluster, int), long>();
+            var members = new Dictionary<(FrameCluster, int), int>();
+            for (int i = 0; i < _pass.Count; i++)
+            {
+                if (!_pass[i].First) continue;
+                var key = (_pass[i].Cluster, Find(_pass[i].Cell));
+                _pass[i].Transform.GetComponentsInChildren(true, _colliderScratch);
+                colliders.TryGetValue(key, out long n);
+                colliders[key] = n + _colliderScratch.Count;
+                members.TryGetValue(key, out int k);
+                members[key] = k + 1;
+            }
+            _colliderScratch.Clear();
+            long Weight(FrameCluster c, int g) => colliders.TryGetValue((c, g), out long n) ? n : 0;
+            int Count(FrameCluster c, int g) => members.TryGetValue((c, g), out int n) ? n : 0;
+            // Each cluster keeps its largest part (a split, D11).
+            var kept = new Dictionary<FrameCluster, int>();
+            foreach (var kv in clusterGroups)
+            {
+                var c = kv.Key;
+                int best = kv.Value[0];
+                for (int i = 1; i < kv.Value.Count; i++)
+                {
+                    int g = kv.Value[i];
+                    long wg = Weight(c, g), wb = Weight(c, best);
+                    if (wg > wb || (wg == wb && (Count(c, g) > Count(c, best) || (Count(c, g) == Count(c, best) && g < best)))) best = g;
+                }
+                kept[c] = best;
+            }
+            // Each group is kept by the heaviest cluster that keeps it (a merge, D11), or goes to a new cluster.
+            var keeper = new Dictionary<int, FrameCluster>();
+            foreach (var kv in groupClusters)
+            {
+                FrameCluster best = null;
+                for (int i = 0; i < kv.Value.Count; i++)
+                {
+                    var c = kv.Value[i];
+                    if (kept[c] != kv.Key) continue;
+                    if (best == null) { best = c; continue; }
+                    long wc = Weight(c, kv.Key), wb = Weight(best, kv.Key);
+                    if (wc > wb || (wc == wb && frame.IndexOfCluster(c) < frame.IndexOfCluster(best))) best = c;
+                }
+                keeper[kv.Key] = best;
+            }
+            // New clusters for the groups no cluster keeps, about their centres.
+            foreach (var g in new List<int>(keeper.Keys))
+            {
+                if (keeper[g] != null) continue;
+                double x0 = double.MaxValue, y0 = double.MaxValue, z0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue, z1 = double.MinValue;
+                for (int i = 0; i < _pass.Count; i++)
+                {
+                    if (Find(_pass[i].Cell) != g) continue;
+                    var p = _pass[i].Position;
+                    x0 = Math.Min(x0, p.X); y0 = Math.Min(y0, p.Y); z0 = Math.Min(z0, p.Z);
+                    x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y); z1 = Math.Max(z1, p.Z);
+                }
+                keeper[g] = NewCluster(frame, new Double3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5));
+            }
+            // 3. Move the members, one batch per cluster they join.
+            var batches = new Dictionary<FrameCluster, List<Transform>>();
+            for (int i = 0; i < _pass.Count; i++)
+            {
+                if (!_pass[i].First) continue;
+                var to = keeper[Find(_pass[i].Cell)];
+                if (to == _pass[i].Cluster) continue;
+                if (!batches.TryGetValue(to, out var list)) batches[to] = list = new List<Transform>();
+                list.Add(_pass[i].Transform);
+            }
+            // The cells are now the keepers' (before the moves, which may add to them).
+            for (int c = 0; c < frame.Clusters.Count; c++) frame.Clusters[c].Cells.Clear();
+            for (int i = 0; i < _pass.Count; i++) keeper[Find(_pass[i].Cell)].Cells.Add(_cells[_pass[i].Cell]);
+            foreach (var kv in batches) MoveToCluster(frame, kv.Value, kv.Key);
+            // Clusters left with nothing go, their scenes back to the pool (D13).
+            for (int c = frame.Clusters.Count - 1; c > 0; c--)
+            {
+                var cluster = frame.Clusters[c];
+                if (cluster.Root == null || cluster.Root.childCount == 0) ReleaseCluster(cluster);
+            }
+        }
+
+        /// <summary>
+        /// The box the cluster's origin centres on: about what this worker simulates in it (the authoritative entities
+        /// among its members and in its member containers) when there is any, as the frame's origin followed before
+        /// clusters (a member container may be kilometres across, an octant of a planet); else about its members.
+        /// </summary>
+        private static void Bounds(FrameCluster c, out Double3 min, out Double3 max)
+        {
+            min = new Double3(double.MaxValue, double.MaxValue, double.MaxValue);
+            max = new Double3(double.MinValue, double.MinValue, double.MinValue);
+            var root = c.Root;
+            bool simulated = false;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                var t = root.GetChild(i);
+                if (t.TryGetComponent<NetworkIdentity>(out var id) && id.HasAuthority)
+                {
+                    Grow(ref min, ref max, ref simulated, c.MemberOrigin + t.localPosition);
+                }
+                if (t.TryGetComponent<Container>(out var box))
+                {
+                    var entities = box.Entities;
+                    for (int e = 0; e < entities.Count; e++)
+                    {
+                        var entity = entities[e];
+                        if (entity == null || !entity.HasAuthority || !entity.transform.IsChildOf(t)) continue;
+                        // The cluster's root is at the identity in its scene: a world position there is root-local.
+                        Grow(ref min, ref max, ref simulated, c.MemberOrigin + entity.transform.position);
+                    }
+                }
+            }
+            if (simulated) return;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                var p = c.MemberOrigin + root.GetChild(i).localPosition;
+                min = new Double3(Math.Min(min.X, p.X), Math.Min(min.Y, p.Y), Math.Min(min.Z, p.Z));
+                max = new Double3(Math.Max(max.X, p.X), Math.Max(max.Y, p.Y), Math.Max(max.Z, p.Z));
+            }
+        }
+
+        private static void Grow(ref Double3 min, ref Double3 max, ref bool any, Double3 p)
+        {
+            if (!any)
+            {
+                min = p;
+                max = p;
+                any = true;
+                return;
+            }
+            min = new Double3(Math.Min(min.X, p.X), Math.Min(min.Y, p.Y), Math.Min(min.Z, p.Z));
+            max = new Double3(Math.Max(max.X, p.X), Math.Max(max.Y, p.Y), Math.Max(max.Z, p.Z));
+        }
+
+        /// <summary>Count each cluster's authoritative entities (members that are entities, and the entities of member containers) and pick the frame's primary.</summary>
+        internal static void CountAuthoritative(PhysicsFrame frame)
+        {
+            FrameCluster best = null;
+            int bestEntities = -1, bestMembers = -1;
+            var clusters = frame.Clusters;
+            for (int c = 0; c < clusters.Count; c++)
+            {
+                var cluster = clusters[c];
+                int n = 0, all = 0;
+                var root = cluster.Root;
+                int count = root != null ? root.childCount : 0;
+                for (int i = 0; i < count; i++)
+                {
+                    var t = root.GetChild(i);
+                    if (t.TryGetComponent<NetworkIdentity>(out var id))
+                    {
+                        all++;
+                        if (id.HasAuthority) n++;
+                    }
+                    if (t.TryGetComponent<Container>(out var box))
+                        for (int e = 0; e < box.Entities.Count; e++)
+                        {
+                            if (box.Entities[e] == null) continue;
+                            all++;
+                            if (box.Entities[e].HasAuthority) n++;
+                        }
+                }
+                cluster.Authoritative = n;
+                // The most authoritative entities; then the most entities (ghosts too); then the most members.
+                if (best == null || n > best.Authoritative
+                    || (n == best.Authoritative && (all > bestEntities || (all == bestEntities && count > bestMembers))))
+                {
+                    best = cluster;
+                    bestEntities = all;
+                    bestMembers = count;
+                }
+            }
+            frame._primary = best;
+        }
+    }
+}

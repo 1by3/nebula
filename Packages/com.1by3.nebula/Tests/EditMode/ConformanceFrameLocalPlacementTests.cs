@@ -203,7 +203,7 @@ namespace Nebula.Tests
         }
 
         /// <summary>Where a frame-local point is in <paramref name="chunk"/>'s own coordinates, worked out in double from the chunk's place in the frame.</summary>
-        private static Double3 InChunk(Container chunk, Double3 frameLocal) => frameLocal - chunk.transform.localPosition;
+        private static Double3 InChunk(Container chunk, Double3 frameLocal) => frameLocal - chunk.InnerSpace.Frame.LocalOf(chunk.transform);
 
         private static double Distance(Double3 a, Vector3 b) =>
             Math.Sqrt((a.X - b.x) * (a.X - b.x) + (a.Y - b.y) * (a.Y - b.y) + (a.Z - b.z) * (a.Z - b.z));

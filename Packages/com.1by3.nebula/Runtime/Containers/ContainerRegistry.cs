@@ -665,6 +665,7 @@ namespace Nebula
                     RemoveFromHash(existing);
                     PhysicsFrames.PlaceIn(parent, existing.transform, localCenter, existing.transform.localRotation);
                     existing.Size = frameBounds.size;
+                    PhysicsFrames.FitMember(parent.Frame, existing.transform); // its box may reach another cluster
                     existing.RefreshCache();
                     AddToHash(existing);
                     RelinkRuntimeNeighbors(existing);
@@ -706,6 +707,8 @@ namespace Nebula
             c.ContainerId = RuntimeContainerId(id);
             c.Size = frameBounds.size;
             c.Center = Vector3.zero;
+            // In a frame of several clusters, its box decides which: it may reach one its centre does not (D3).
+            if (parent != null) PhysicsFrames.FitMember(parent.Frame, go.transform);
             c.IsRuntime = true;
             c.RuntimeId = id;
             c.Instance = instance?.Copy();
@@ -1156,11 +1159,15 @@ namespace Nebula
             var space = c.Space;
             var root = space != null && space.Frame != null ? space.Frame.Root : null;
             if (root == null) return null;
+            // The root of the cluster the box hangs under (docs/frame-clusters.md): its turn and scale are what the box's
+            // size is measured against.
+            var cluster = space.Frame.ClusterUnder(c.transform);
+            if (cluster != null) root = cluster.Root;
             inFrame = InRoot(root.worldToLocalMatrix, c.transform.localToWorldMatrix, c.Center, c.Size);
-            // Hashed in frame-local coordinates, which an origin shift does not change (on a worker the root's children
-            // carry the origin, docs/frame-clusters.md D1): the centre composed in double from the local poses, so the
-            // same box always lands in the same buckets, whatever the origin when it was added or removed.
-            if (PhysicsFrames.IsUnder(c.transform, root)) inFrame.center = space.Frame.PointOf(c.transform, c.Center).ToVector3();
+            // Hashed in frame-local coordinates, which an origin shift and a change of cluster do not change (on a worker
+            // the root's children carry the origin, docs/frame-clusters.md D1): the centre composed in double from the
+            // local poses, so the same box always lands in the same buckets, whatever the origin when it was added or removed.
+            if (cluster != null) inFrame.center = space.Frame.PointOf(c.transform, c.Center).ToVector3();
             if (!FrameHash.TryGetValue(space, out var hash)) FrameHash[space] = hash = new Dictionary<Vector3Int, List<Container>>();
             return hash;
         }

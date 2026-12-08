@@ -216,13 +216,24 @@ namespace Nebula
 
         /// <summary>
         /// The transform what this container holds is parented under: the root of its physics frame when it has one
-        /// (<see cref="PhysicsFrame.Root"/>), otherwise its own transform. Entities and fixed child containers hang
-        /// here. Under a frame's root, read their container-local pose with <see cref="NetworkIdentity.LocalPosition"/>
-        /// or <see cref="PhysicsFrame.LocalOf(Transform)"/>, and place them with <see cref="PhysicsFrame.Attach(Transform, Double3)"/>:
-        /// on a worker the root's direct children carry the frame's floating origin, so their <c>localPosition</c> is
-        /// container-local only while that origin is zero.
+        /// (<see cref="PhysicsFrame.Root"/>, the current cluster's, <c>docs/frame-clusters.md</c>), otherwise its own
+        /// transform. Entities and fixed child containers hang here. Under a frame's root, read their container-local pose
+        /// with <see cref="NetworkIdentity.LocalPosition"/> or <see cref="PhysicsFrame.LocalOf(Transform)"/>, and place them
+        /// with <see cref="PhysicsFrame.Attach(Transform, Double3)"/>: on a worker the root's direct children carry the
+        /// frame's floating origin, so their <c>localPosition</c> is container-local only while that origin is zero. A
+        /// large frame on a worker has a root per cluster: use <see cref="ContentRootAt(Double3)"/> to find the one for a
+        /// place.
         /// </summary>
         public Transform ContentRoot => Frame != null && Frame.Root != null ? Frame.Root : transform;
+
+        /// <summary>
+        /// <see cref="ContentRoot"/> for something that will stand at <paramref name="local"/>, a point in this container's
+        /// own coordinates: for a container with a physics frame, the root of the cluster that owns that point on this
+        /// process (a new cluster when none is near it, on a worker, <c>docs/frame-clusters.md</c> §3); its own transform
+        /// otherwise.
+        /// </summary>
+        public Transform ContentRootAt(Double3 local) =>
+            Frame != null && Frame.Root != null ? PhysicsFrames.ClusterForMember(Frame, local, null).Root : transform;
 
         /// <summary>The physics frame this container owns (<see cref="OwnPhysicsFrame"/>) on this process, or null while it has none.</summary>
         public PhysicsFrame Frame { get; internal set; }

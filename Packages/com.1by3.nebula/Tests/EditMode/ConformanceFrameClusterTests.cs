@@ -184,6 +184,9 @@ namespace Nebula.Tests
         [Test]
         public void AnOriginShiftMovesTheMembersAndLeavesTheRootAndTheWireAlone()
         {
+            // One cluster for the chunk and the beacon 4 km from it (docs/frame-clusters.md D3): this scenario is about
+            // an origin shift, not about clusters.
+            Frame.ClusterReach = 16_384f;
             var (chunk, entity) = StandInTheFarChunk();
             var frame = Frame;
             Assert.AreEqual(1, frame.Clusters.Count, "one cluster");

@@ -176,8 +176,12 @@ namespace Nebula.World
             local = default;
             var host = entity != null ? Host : null;
             if (host == null) return false;
-            var p = PhysicsFrames.Convert(entity.transform.position, entity.Space, host);
-            local = host.Frame != null ? host.Frame.SimulationToLocal(p) : p;
+            // Through the entity's own cluster of the host's frame (docs/frame-clusters.md §5).
+            using (PhysicsFrames.Enter(entity))
+            {
+                var p = PhysicsFrames.Convert(entity.transform.position, entity.Space, host);
+                local = host.Frame != null ? host.Frame.SimulationToLocal(p) : p;
+            }
             return true;
         }
 

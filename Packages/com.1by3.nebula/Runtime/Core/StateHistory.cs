@@ -134,6 +134,12 @@ namespace Nebula
             public Quaternion Rotation;
             public Vector3 Velocity;
             public Container Container;
+            /// <summary>
+            /// The cluster of its frame the entry was recorded in (<c>docs/frame-clusters.md</c>), or null: its position is
+            /// in that cluster's simulation space, and moves with that cluster's origin and with the entity when it changes
+            /// cluster.
+            /// </summary>
+            public FrameCluster Cluster;
             /// <summary>Serialized values of the marked variables, in <see cref="_vars"/> order.</summary>
             public byte[] Fields;
             /// <summary>Start of each marked variable inside <see cref="Fields"/>, plus the total length at the end.</summary>
@@ -194,7 +200,7 @@ namespace Nebula
         /// already recorded is ignored, so a late or replayed packet cannot rewrite history.
         /// </summary>
         internal void Record(uint tick, Vector3 position, Quaternion rotation, Vector3 velocity, Container container,
-            uint epoch, bool fromAuthority)
+            uint epoch, bool fromAuthority, FrameCluster cluster = null)
         {
             if (_any && tick <= _newest) return;
             ref var e = ref _ring[tick % _ring.Length];
@@ -206,6 +212,7 @@ namespace Nebula
             e.Rotation = rotation;
             e.Velocity = velocity;
             e.Container = container;
+            e.Cluster = cluster;
             RecordFields(ref e);
             _newest = tick;
             _any = true;
@@ -348,6 +355,40 @@ namespace Nebula
         {
             for (int i = 0; i < _ring.Length; i++)
                 if (_ring[i].Valid && SpaceOf(_ring[i].Container) == space) _ring[i].Position += delta;
+        }
+
+        /// <summary>
+        /// One cluster of a framed container's frame moved its origin by <paramref name="delta"/>: the entries recorded in
+        /// that cluster follow (<c>docs/frame-clusters.md</c>). Entries recorded in the frame with no cluster named follow
+        /// too when <paramref name="untagged"/> is set (the entity is in that cluster now).
+        /// </summary>
+        internal void Shift(Vector3 delta, Container space, FrameCluster cluster, bool untagged)
+        {
+            for (int i = 0; i < _ring.Length; i++)
+            {
+                if (!_ring[i].Valid || SpaceOf(_ring[i].Container) != space) continue;
+                var c = _ring[i].Cluster;
+                if (c == cluster || (c == null && untagged)) _ring[i].Position += delta;
+            }
+        }
+
+        /// <summary>
+        /// The entity moved from cluster <paramref name="from"/> of <paramref name="space"/>'s frame to cluster
+        /// <paramref name="to"/>: the entries it recorded in <paramref name="from"/> (or with no cluster named) move by
+        /// <paramref name="delta"/>, the difference of the two origins, and are named in <paramref name="to"/>, so a rewind
+        /// in its new cluster finds them where they were. Entries are shifted per entity rather than read through their
+        /// cluster's origin at rewind time, so <see cref="TryGetStateAt"/> keeps returning a pose that is ready to use.
+        /// </summary>
+        internal void ChangeCluster(Vector3 delta, Container space, FrameCluster from, FrameCluster to)
+        {
+            for (int i = 0; i < _ring.Length; i++)
+            {
+                if (!_ring[i].Valid || SpaceOf(_ring[i].Container) != space) continue;
+                var c = _ring[i].Cluster;
+                if (c != from && c != null) continue;
+                _ring[i].Position += delta;
+                _ring[i].Cluster = to;
+            }
         }
 
         /// <summary>

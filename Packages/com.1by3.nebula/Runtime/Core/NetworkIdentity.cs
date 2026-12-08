@@ -813,6 +813,17 @@ namespace Nebula
             var rotation = PhysicsFrames.ConvertLocal(localRotation, frame, space);
             var root = Container != null ? Container.ContentRoot : null;
             var t = transform;
+            // Directly in a frame: under the root of whichever cluster owns the place (docs/frame-clusters.md §3).
+            var own = Container != null && Container.Frame != null ? Container.Frame.ClusterOfRoot(t.parent) : null;
+            if (own != null)
+            {
+                if (Container == space && FrameCluster.MembersCarryOrigin)
+                {
+                    PhysicsFrames.PlaceMember(Container.Frame, t, position, rotation);
+                    return;
+                }
+                root = own.Root;
+            }
             if (root != null && t.parent == root)
             {
                 PhysicsFrames.PoseInSpace(root, space, out var rootPosition, out var rootRotation, out var rootScale);
@@ -1196,7 +1207,7 @@ namespace Nebula
         internal void RecordAuthoritativeState(uint tick)
         {
             var history = EnsureHistory();
-            history?.Record(tick, transform.position, transform.rotation, Motion.Velocity, Container, Epoch, true);
+            history?.Record(tick, transform.position, transform.rotation, Motion.Velocity, Container, Epoch, true, PhysicsFrames.SimulationClusterOf(this));
         }
 
         /// <summary>
@@ -1230,7 +1241,7 @@ namespace Nebula
             }
             var position = frame != null ? frame.ToWorld(localPosition) : localPosition;
             var rotation = frame != null ? frame.Rotation * localRotation : localRotation;
-            history.Record(tick, position, rotation, velocity, frame, Epoch, false);
+            history.Record(tick, position, rotation, velocity, frame, Epoch, false, PhysicsFrames.SimulationClusterOf(this));
         }
 
         public event Action<Container, Container> ContainerChanged;
@@ -1267,14 +1278,84 @@ namespace Nebula
         /// moved with its root; their cached simulation-space positions follow here. Another entity's history entries
         /// recorded in that frame (before it left it) follow too.
         /// </summary>
-        internal static void ShiftFrameIn(Container frame, Vector3 delta)
+        internal static void ShiftFrameIn(Container frame, Vector3 delta) => ShiftFrameIn(frame, delta, null);
+
+        /// <summary>
+        /// <see cref="ShiftFrameIn(Container, Vector3)"/> for one cluster of the frame (<c>docs/frame-clusters.md</c>):
+        /// only the entities simulated in <paramref name="cluster"/>, and the history entries recorded in it, follow. Null
+        /// is the whole frame (a frame with one cluster).
+        /// </summary>
+        internal static void ShiftFrameIn(Container frame, Vector3 delta, FrameCluster cluster)
         {
+            if (cluster == null)
+            {
+                foreach (var e in Live)
+                {
+                    if (e == null) continue;
+                    if (e.Space == frame) e.ShiftFrame(delta, frame);
+                    else e._history?.Shift(delta, frame);
+                }
+                return;
+            }
             foreach (var e in Live)
             {
                 if (e == null) continue;
-                if (e.Space == frame) e.ShiftFrame(delta, frame);
-                else e._history?.Shift(delta, frame);
+                if (e.Space == frame && PhysicsFrames.SimulationClusterOf(e) == cluster)
+                {
+                    if (e.Container == null && !e.IsSceneEntity) e.transform.position += delta;
+                    e._history?.Shift(delta, frame, cluster, untagged: true);
+                    e.Interpolator?.Shift(delta);
+                    e.RaiseOriginShifted(delta);
+                }
+                else e._history?.Shift(delta, frame, cluster, untagged: false);
             }
+        }
+
+        /// <summary>Tell every behaviour the origin of its simulation space moved by <paramref name="delta"/>, with its cluster current.</summary>
+        private void RaiseOriginShifted(Vector3 delta)
+        {
+            using (PhysicsFrames.Enter(this))
+                for (int i = 0; i < Behaviours.Length; i++)
+                {
+                    try { Behaviours[i].OnOriginShifted(delta); }
+                    catch (Exception ex) { NebulaLog.Error($"OnOriginShifted on {Behaviours[i].GetType().Name} of {SafeName} threw: {ex.Message}"); }
+                }
+        }
+
+        /// <summary>
+        /// The worker tick at which this entity last moved from one cluster of its frame to another
+        /// (<c>docs/frame-clusters.md</c> D10): its bodies changed physics scene, and Unity reports their contacts again on
+        /// the next step. Meaningful once <see cref="HasChangedCluster"/> is true; <see cref="PhysicsFrames.IsReentry"/>
+        /// reads it.
+        /// </summary>
+        public uint ChangedClusterAtTick { get; private set; }
+
+        /// <summary>Whether this entity has ever changed cluster on this process (<see cref="ChangedClusterAtTick"/>).</summary>
+        public bool HasChangedCluster { get; private set; }
+
+        /// <summary>
+        /// Worker: the entity was moved from cluster <paramref name="from"/> to cluster <paramref name="to"/> of its frame,
+        /// which moved it <paramref name="delta"/> in simulation space without moving it in the frame: its cached
+        /// simulation-space positions follow, and its behaviours hear an origin shift, and a change of physics scene.
+        /// </summary>
+        internal void ChangedCluster(FrameCluster from, FrameCluster to, Vector3 delta, uint tick)
+        {
+            ChangedClusterAtTick = tick;
+            HasChangedCluster = true;
+            var space = Space;
+            _history?.ChangeCluster(delta, space, from, to);
+            Interpolator?.Shift(delta);
+            bool sceneChanged = from.Scene != to.Scene;
+            using (PhysicsFrames.Enter(to))
+                for (int i = 0; i < Behaviours.Length; i++)
+                {
+                    try
+                    {
+                        Behaviours[i].OnOriginShifted(delta);
+                        if (sceneChanged) Behaviours[i].OnPhysicsSceneChanged();
+                    }
+                    catch (Exception ex) { NebulaLog.Error($"A cluster change on {Behaviours[i].GetType().Name} of {SafeName} threw: {ex.Message}"); }
+                }
         }
 
         /// <param name="delta">How far the space moved.</param>
@@ -1286,11 +1367,7 @@ namespace Nebula
             if (Container == null && !IsSceneEntity) transform.position += delta;
             _history?.Shift(delta, space);
             Interpolator?.Shift(delta);
-            for (int i = 0; i < Behaviours.Length; i++)
-            {
-                try { Behaviours[i].OnOriginShifted(delta); }
-                catch (Exception ex) { NebulaLog.Error($"OnOriginShifted on {Behaviours[i].GetType().Name} of {SafeName} threw: {ex.Message}"); }
-            }
+            RaiseOriginShifted(delta);
         }
 
         /// <summary>
@@ -2043,11 +2120,47 @@ namespace Nebula
             Container = container;
             if (previous != null) previous.Entities.Remove(this);
             if (container != null) container.Entities.Add(this);
+            // Which cluster a frame of several answers for depends on where its entities are: counted again on the next ask.
+            if (previous != null && previous.InnerSpace != null && previous.InnerSpace.Frame != null) previous.InnerSpace.Frame._primary = null;
+            if (container != null && container.InnerSpace != null && container.InnerSpace.Frame != null) container.InnerSpace.Frame._primary = null;
             // A scene object stays in its scene's hierarchy (the streamer moves the scene, not the container).
             if (reparent && !IsSceneEntity)
             {
                 // Under the container's content root: its physics frame's root when it has one, its transform otherwise.
                 var root = container != null ? container.ContentRoot : null;
+                // A frame simulated in several clusters (docs/frame-clusters.md): the root of the cluster that owns where
+                // the entity will stand, and a move within the frame between two clusters keeps its frame-local pose.
+                var frameOfTo = toSpace != null ? toSpace.Frame : null;
+                FrameCluster fromCluster = null, toCluster = null;
+                Double3 keepPosition = default;
+                Quaternion keepRotation = default;
+                if (frameOfTo != null && container != null && FrameCluster.MembersCarryOrigin && PhysicsFrames.MayChangeCluster(frameOfTo))
+                {
+                    fromCluster = fromSpace == toSpace ? frameOfTo.ClusterUnder(transform) : null;
+                    Double3 at;
+                    if (convert) at = position;
+                    else
+                    {
+                        PhysicsFrames.PoseInSpace(transform, toSpace, out at, out keepRotation, out _);
+                        keepPosition = at;
+                    }
+                    if (container == toSpace)
+                    {
+                        toCluster = PhysicsFrames.ClusterForMember(frameOfTo, at, frameOfTo.ClusterOfRoot(transform.parent) != null ? transform : null);
+                        root = toCluster.Root;
+                    }
+                    else toCluster = frameOfTo.ClusterUnder(container.transform);
+                    if (fromCluster == toCluster || toCluster == null) fromCluster = null;
+                }
+                var bodies = fromCluster != null ? GetComponentsInChildren<Rigidbody>(true) : null;
+                var linear = bodies != null ? new Vector3[bodies.Length] : null;
+                var angular = bodies != null ? new Vector3[bodies.Length] : null;
+                var sleeping = bodies != null ? new bool[bodies.Length] : null;
+                for (int i = 0; bodies != null && i < bodies.Length; i++)
+                {
+                    if (!bodies[i].isKinematic) { linear[i] = bodies[i].linearVelocity; angular[i] = bodies[i].angularVelocity; }
+                    sleeping[i] = bodies[i].IsSleeping();
+                }
                 if (root != null && gameObject.scene != root.gameObject.scene)
                 {
                     transform.SetParent(null, true);
@@ -2062,6 +2175,20 @@ namespace Nebula
                     if (home.IsValid() && gameObject.scene != home) MoveToScene(home);
                 }
                 if (convert) SetFramePose(toSpace, position, rotation);
+                else if (fromCluster != null)
+                {
+                    // The same frame, another cluster: the same frame-local pose, in the other cluster's scene and space.
+                    SetFramePose(toSpace, keepPosition, keepRotation);
+                    Physics.SyncTransforms();
+                    for (int i = 0; i < bodies.Length; i++)
+                    {
+                        if (bodies[i] == null) continue;
+                        if (!bodies[i].isKinematic) { bodies[i].linearVelocity = linear[i]; bodies[i].angularVelocity = angular[i]; }
+                        if (sleeping[i]) bodies[i].Sleep();
+                    }
+                    var landed = frameOfTo.ClusterUnder(transform) ?? toCluster;
+                    if (landed != fromCluster) ChangedCluster(fromCluster, landed, (fromCluster.MemberOrigin - landed.MemberOrigin).ToVector3(), NetworkTime.Tick);
+                }
             }
             if (carrying) CarryReplicaThroughPortal(previous, container, in carryMap, carryAbsolute, carryRotation, carryVelocity);
             foreach (var b in Behaviours) b.OnContainerChanged(previous, container);
@@ -2188,7 +2315,8 @@ namespace Nebula
             // the spawn), and before any behaviour hears of the spawn, so a behaviour's OnNetworkSpawn finds it.
             RegisterCarried();
             if (ScopeLayers.Enabled) StampRenderingLayer(refresh: true);
-            foreach (var b in Behaviours) b.OnNetworkSpawn();
+            using (PhysicsFrames.Enter(this))
+                foreach (var b in Behaviours) b.OnNetworkSpawn();
         }
 
         internal void InvokeDespawn()
@@ -2196,7 +2324,8 @@ namespace Nebula
             // The carried box goes first, putting whatever rides in it down in the container around the entity, while
             // the entity is still here to be evacuated from.
             UnregisterCarried();
-            foreach (var b in Behaviours) b.OnNetworkDespawn();
+            using (PhysicsFrames.Enter(this))
+                foreach (var b in Behaviours) b.OnNetworkDespawn();
             IsSpawned = false;
         }
 
@@ -2245,11 +2374,13 @@ namespace Nebula
             get
             {
                 if (Container == null) return transform.position;
+                // Directly under a frame's root (any cluster's) the local position carries that cluster's floating origin
+                // on a worker (docs/frame-clusters.md D1); the frame-local one is the origin plus it, taken in double.
+                var cluster = Container.Frame != null ? Container.Frame.ClusterOfRoot(transform.parent) : null;
+                if (cluster != null) return PhysicsFrame.FromMember(cluster, transform.localPosition);
                 var root = Container.ContentRoot;
                 bool framed = root != Container.transform;
-                // Directly under a frame's root the local position carries the frame's floating origin on a worker
-                // (docs/frame-clusters.md D1); the frame-local one is the origin plus it, taken in double.
-                if (transform.parent == root) return framed ? Container.Frame.FromMember(transform.localPosition) : transform.localPosition;
+                if (transform.parent == root) return transform.localPosition;
                 // Not parented (a scene entity): a framed container's contents are already in its local coordinates
                 // in simulation space; anything else goes through the box's transform.
                 return framed ? Container.Frame.FromMember(root.InverseTransformPoint(transform.position)) : Container.ToLocal(transform.position);
@@ -2262,7 +2393,7 @@ namespace Nebula
             {
                 if (Container == null) return transform.rotation;
                 var root = Container.ContentRoot;
-                if (transform.parent == root) return transform.localRotation;
+                if (transform.parent == root || (Container.Frame != null && Container.Frame.ClusterOfRoot(transform.parent) != null)) return transform.localRotation;
                 return root != Container.transform ? Quaternion.Inverse(root.rotation) * transform.rotation : Container.InverseRotation * transform.rotation;
             }
         }
@@ -2279,10 +2410,22 @@ namespace Nebula
             {
                 var t = transform;
                 var root = container.ContentRoot;
-                if (t.parent == root)
+                var cluster = container.Frame != null ? container.Frame.ClusterOfRoot(t.parent) : null;
+                if (cluster != null)
                 {
-                    // Directly under a frame's root: the local position carries the floating origin on a worker (D1).
-                    t.localPosition = root != container.transform ? container.Frame.ToMember(localPosition) : localPosition;
+                    // Directly under a frame's root: the local position carries its cluster's floating origin on a worker
+                    // (D1), and a place far from the cluster is another cluster's (docs/frame-clusters.md §3).
+                    if (PhysicsFrames.MayChangeCluster(container.Frame))
+                        PhysicsFrames.PlaceMember(container.Frame, t, Double3.From(localPosition), localRotation);
+                    else
+                    {
+                        t.localPosition = PhysicsFrame.ToMember(cluster, localPosition);
+                        t.localRotation = localRotation;
+                    }
+                }
+                else if (t.parent == root)
+                {
+                    t.localPosition = localPosition;
                     t.localRotation = localRotation;
                 }
                 else if (root != container.transform) t.SetPositionAndRotation(root.TransformPoint(container.Frame.ToMember(localPosition)), root.rotation * localRotation);

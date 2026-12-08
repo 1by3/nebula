@@ -74,9 +74,11 @@ namespace Nebula
 
     /// <summary>
     /// A group of things in a physics frame that are near each other, simulated in one Unity scene about one floating
-    /// origin (<c>docs/frame-clusters.md</c>). Every frame has exactly one cluster for now, which holds everything in the
-    /// frame; <see cref="PhysicsFrame.Root"/>, <see cref="PhysicsFrame.Scene"/>, <see cref="PhysicsFrame.PhysicsScene"/>
-    /// and <see cref="PhysicsFrame.Origin"/> answer for it.
+    /// origin (<c>docs/frame-clusters.md</c>). A worker keeps one cluster for each group of members that are within
+    /// <see cref="PhysicsFrame.ClusterReach"/> of each other (<see cref="PhysicsFrames.ClusterPass"/>), so far-apart
+    /// places in one frame are each simulated near Unity's origin; a client keeps exactly one.
+    /// <see cref="PhysicsFrame.Root"/>, <see cref="PhysicsFrame.Scene"/>, <see cref="PhysicsFrame.PhysicsScene"/> and
+    /// <see cref="PhysicsFrame.Origin"/> answer for the current cluster (<see cref="PhysicsFrames.Current"/>).
     /// <para>
     /// On a worker the cluster's <see cref="Root"/> stays at the identity pose, and each <i>member</i> (a direct child of
     /// the root: a chunk of a planet's ground, an entity standing directly in the frame, the frame's interior geometry)
@@ -194,6 +196,38 @@ namespace Nebula
             _stale.Clear();
         }
 
+        private readonly List<Transform> _members = new List<Transform>();
+
+        /// <summary>
+        /// The cluster's members: the direct children of its <see cref="Root"/> (chunks, entities standing directly in
+        /// the frame, the frame's content, anything the game attached). Read afresh on each call; whatever hangs under a
+        /// member goes where the member goes.
+        /// </summary>
+        public IReadOnlyList<Transform> Members
+        {
+            get
+            {
+                _members.Clear();
+                if (Root != null) for (int i = 0; i < Root.childCount; i++) _members.Add(Root.GetChild(i));
+                return _members;
+            }
+        }
+
+        /// <summary>The cluster's scene is its own (made or taken from the pool) and goes back to the pool when it is released.</summary>
+        internal bool OwnsScene;
+
+        /// <summary>The cells (cubes of <see cref="PhysicsFrame.ClusterReach"/>) the cluster's members were in at the last pass, and those added since.</summary>
+        internal readonly HashSet<Vector3Int> Cells = new HashSet<Vector3Int>();
+
+        /// <summary>The cells are not known yet (a new cluster, or members put under the root without going through <see cref="PhysicsFrame.Attach(Transform, Double3, Quaternion)"/>).</summary>
+        internal bool CellsDirty = true;
+
+        /// <summary>Authoritative entities counted in the cluster at the last pass: the frame answers for the cluster with the most when no cluster is current.</summary>
+        internal int Authoritative;
+
+        /// <summary>The cluster was released: its members went elsewhere and its scene back to the pool.</summary>
+        public bool Released { get; internal set; }
+
         public override string ToString() => $"cluster({Frame}, origin {Origin})";
     }
 
@@ -218,11 +252,130 @@ namespace Nebula
 
         private readonly List<FrameCluster> _clusters = new List<FrameCluster>(1);
 
-        /// <summary>The clusters the frame is simulated in (<c>docs/frame-clusters.md</c>). Exactly one for now.</summary>
+        /// <summary>
+        /// The clusters the frame is simulated in (<c>docs/frame-clusters.md</c>): one on a client and for any frame
+        /// whose contents stay within <see cref="ClusterReach"/> of each other; one for each far-apart group on a worker.
+        /// </summary>
         public IReadOnlyList<FrameCluster> Clusters => _clusters;
 
-        /// <summary>The frame's one cluster (M1: every frame has exactly one).</summary>
-        internal FrameCluster Cluster => _clusters[0];
+        /// <summary>
+        /// The cluster the frame-wide members (<see cref="Root"/>, <see cref="Scene"/>, <see cref="Origin"/>, the
+        /// conversions) answer for: the current cluster (<see cref="PhysicsFrames.Current"/>) when it is in this frame, or
+        /// holds something that stands in it; else the cluster with the most authoritative entities (<see cref="Primary"/>).
+        /// </summary>
+        internal FrameCluster Cluster => _clusters.Count == 1 ? _clusters[0] : PhysicsFrames.ClusterFor(this);
+
+        /// <summary>
+        /// The cluster with the most authoritative entities, then the most entities, then the most members: counted on
+        /// the first ask after each worker tick, after clusters were added or members moved between them, and after an
+        /// entity entered or left a container of the frame.
+        /// </summary>
+        internal FrameCluster Primary
+        {
+            get
+            {
+                if (_primary != null && !_primary.Released) return _primary;
+                if (_clusters.Count > 1) PhysicsFrames.CountAuthoritative(this);
+                return _primary != null ? _primary : _clusters[0];
+            }
+        }
+        internal FrameCluster _primary;
+
+        /// <summary>The longest side of the box around one cluster's members at the last pass, in metres.</summary>
+        internal double LargestExtent;
+
+        /// <summary>Ticks since the last cluster pass over this frame (<see cref="PhysicsFrames.ClusterPassTicks"/>).</summary>
+        internal int SincePass;
+
+        /// <summary>When the frame last warned of a cluster larger than <see cref="PhysicsFrames.ClusterExtentWarning"/> (realtime seconds).</summary>
+        internal float WarnedAt = float.NegativeInfinity;
+
+        /// <summary>
+        /// The size of a cell of the cluster grid, in metres (<c>docs/frame-clusters.md</c> D3): two members closer than
+        /// this are always simulated in the same cluster, and so in the same physics scene. Set it to the longest
+        /// physical interaction in the frame: the longest ray cast, lag-compensated shot or physics sensor sweep. Clusters
+        /// merge as soon as their cells touch and split only when two empty cells lie between their parts (D4). Default
+        /// 2,048 m. A frame smaller than this never has a second cluster.
+        /// </summary>
+        public float ClusterReach { get; set; } = 2048f;
+
+        /// <summary>
+        /// Raised on a worker after members of this frame moved from one cluster to another (a merge, a split, or a member
+        /// placed far away), with the cluster they left and the one they joined. Whatever moved changed physics scene and
+        /// simulation space; Nebula has already shifted the moved entities' pose history and called
+        /// <see cref="NetworkBehaviour.OnOriginShifted"/> and <see cref="NetworkBehaviour.OnPhysicsSceneChanged"/> on them.
+        /// </summary>
+        public event Action<FrameCluster, FrameCluster> ClusterChanged;
+
+        internal void RaiseClusterChanged(FrameCluster from, FrameCluster to)
+        {
+            try { ClusterChanged?.Invoke(from, to); }
+            catch (Exception e) { NebulaLog.Error($"PhysicsFrame.ClusterChanged threw: {e}"); }
+        }
+
+        internal void AddCluster(FrameCluster cluster) => _clusters.Add(cluster);
+        internal int IndexOfCluster(FrameCluster cluster) => _clusters.IndexOf(cluster);
+        internal void RemoveCluster(FrameCluster cluster) => _clusters.Remove(cluster);
+
+        /// <summary>The cluster whose root is <paramref name="root"/>, or null.</summary>
+        internal FrameCluster ClusterOfRoot(Transform root)
+        {
+            if (root == null) return null;
+            for (int i = 0; i < _clusters.Count; i++) if (_clusters[i].Root == root) return _clusters[i];
+            return null;
+        }
+
+        /// <summary>The cluster whose root <paramref name="t"/> is or hangs under, or null.</summary>
+        internal FrameCluster ClusterUnder(Transform t)
+        {
+            if (t == null) return null;
+            if (_clusters.Count == 1)
+            {
+                var only = _clusters[0];
+                return only.Root != null && (t == only.Root || PhysicsFrames.IsUnder(t, only.Root)) ? only : null;
+            }
+            int hops = 0;
+            for (var x = t; x != null && hops < 256; x = x.parent, hops++)
+            {
+                var c = ClusterOfRoot(x);
+                if (c != null) return c;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The cluster <paramref name="c"/> is simulated in, in this frame: the cluster it hangs under, or for something
+        /// in a frame inside this one (a crate in a ship standing on a planet), the cluster its outermost carrier in this
+        /// frame hangs under. Null when it is not in this frame.
+        /// </summary>
+        public FrameCluster ClusterOf(Component c)
+        {
+            if (c == null) return null;
+            var under = ClusterUnder(c.transform);
+            if (under != null) return under;
+            Container space = null;
+            if (c is NetworkIdentity id) space = id.Space;
+            else if (c is Container box) space = box.Space;
+            else
+            {
+                var owner = c.GetComponentInParent<NetworkIdentity>();
+                if (owner != null) space = owner.Space;
+            }
+            int hops = 0;
+            for (var s = space; s != null && hops <= ContainerRegistry.ChainBound; s = s.Space, hops++)
+            {
+                if (s.Space == null || s.Space.Frame != this) continue;
+                return ClusterUnder(s.transform);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The cluster that owns the cell (a cube of <see cref="ClusterReach"/>) holding the frame-local point
+        /// <paramref name="frameLocal"/>, else one that owns a cell touching it; null when no cluster is near it.
+        /// What a new member placed there joins.
+        /// </summary>
+        public FrameCluster ClusterAt(Double3 frameLocal) => PhysicsFrames.ClusterNear(this, frameLocal);
 
         /// <summary>The container that owns this frame.</summary>
         public Container Owner { get; internal set; }
@@ -232,7 +385,7 @@ namespace Nebula
         /// <see cref="Attach(Transform, Double3)"/> and read where they are with <see cref="LocalOf(Transform)"/>.
         /// </summary>
         public Transform Root { get => Cluster.Root; internal set => Cluster.Root = value; }
-        /// <summary>The Unity scene the frame simulates in; invalid in the Editor outside play mode without a test scene factory.</summary>
+        /// <summary>The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a test scene factory.</summary>
         public Scene Scene { get => Cluster.Scene; internal set => Cluster.Scene = value; }
         /// <summary>The frame's physics scene: where queries about anything inside the frame belong.</summary>
         public PhysicsScene PhysicsScene => Cluster.PhysicsScene;
@@ -293,7 +446,14 @@ namespace Nebula
         internal Vector3 RootOffset => RootOffsetPrecise.ToVector3();
 
         /// <summary><see cref="RootOffset"/> in double.</summary>
-        internal Double3 RootOffsetPrecise => Root != null && PhysicsFrames.InSimulationPose(Owner) ? Double3.From(Root.position) - Cluster.MemberOrigin : Double3.Zero;
+        internal Double3 RootOffsetPrecise
+        {
+            get
+            {
+                var c = Cluster;
+                return c.Root != null && PhysicsFrames.InSimulationPose(Owner) ? Double3.From(c.Root.position) - c.MemberOrigin : Double3.Zero;
+            }
+        }
 
         /// <summary>
         /// Where <paramref name="t"/> stands in this frame's own (frame-local, container-local) coordinates, in double.
@@ -305,7 +465,8 @@ namespace Nebula
         public Double3 LocalOf(Transform t)
         {
             if (t == null) return Double3.Zero;
-            if (Root != null && (t == Root || PhysicsFrames.IsUnder(t, Root))) return PointOf(t, Vector3.zero);
+            var c = ClusterUnder(t);
+            if (c != null) return c.MemberOrigin + PhysicsFrames.PointIn(t, Vector3.zero, c.Root);
             if (Owner != null && PhysicsFrames.InSimulationPose(Owner)) return SimulationToLocalPrecise(t.position);
             return RenderToLocalPrecise(Double3.From(t.position));
         }
@@ -315,22 +476,40 @@ namespace Nebula
         /// or is the root), in frame-local coordinates, composed in double from the local poses in between, plus the
         /// frame-local point the root's children are measured from (the floating origin on a worker, zero on a client).
         /// </summary>
-        internal Double3 PointOf(Transform t, Vector3 local) => Cluster.MemberOrigin + PhysicsFrames.PointIn(t, local, Root);
+        internal Double3 PointOf(Transform t, Vector3 local)
+        {
+            var c = ClusterUnder(t) ?? Cluster;
+            return c.MemberOrigin + PhysicsFrames.PointIn(t, local, c.Root);
+        }
 
         /// <summary>
         /// Where <paramref name="t"/>, a container hanging under the root, was placed in the frame: the exact point it was
         /// attached at (<see cref="Attach(Transform, Double3, Quaternion)"/>) while it still stands there, else
         /// <see cref="LocalOf(Transform)"/>. What its placement is written back from (a lease row re-created).
         /// </summary>
-        internal Double3 PlacedPosition(Transform t) => t != null && Root != null && t.parent == Root ? Cluster.PlacedPosition(t) : LocalOf(t);
+        internal Double3 PlacedPosition(Transform t)
+        {
+            var c = t != null ? ClusterOfRoot(t.parent) : null;
+            return c != null ? c.PlacedPosition(t) : LocalOf(t);
+        }
 
         /// <summary>The inverse of <see cref="PointOf"/>: a frame-local point in the local coordinates of <paramref name="t"/>, which hangs under the root.</summary>
-        internal Vector3 PointFrom(Double3 frameLocal, Transform t) => PhysicsFrames.PointFrom(frameLocal - Cluster.MemberOrigin, t, Root);
+        internal Vector3 PointFrom(Double3 frameLocal, Transform t)
+        {
+            var c = ClusterUnder(t) ?? Cluster;
+            return PhysicsFrames.PointFrom(frameLocal - c.MemberOrigin, t, c.Root);
+        }
+
+        /// <summary>The cluster whose root <paramref name="t"/>'s parent is (a member's own cluster), else the current one.</summary>
+        internal FrameCluster ClusterOfMember(Transform t) => (t != null ? ClusterOfRoot(t.parent) : null) ?? Cluster;
 
         /// <summary>A frame-local position as the <c>localPosition</c> of something standing there directly under the root.</summary>
-        internal Vector3 ToMember(Vector3 frameLocal)
+        internal Vector3 ToMember(Vector3 frameLocal) => ToMember(Cluster, frameLocal);
+
+        /// <summary><see cref="ToMember(Vector3)"/> for a member of <paramref name="cluster"/>.</summary>
+        internal static Vector3 ToMember(FrameCluster cluster, Vector3 frameLocal)
         {
-            var origin = Cluster.MemberOrigin;
+            var origin = cluster.MemberOrigin;
             return origin == Double3.Zero ? frameLocal : (Double3.From(frameLocal) - origin).ToVector3();
         }
 
@@ -338,9 +517,12 @@ namespace Nebula
         internal Vector3 ToMember(Double3 frameLocal) => Cluster.ToMember(frameLocal);
 
         /// <summary>The <c>localPosition</c> of something directly under the root as a frame-local position (narrowed).</summary>
-        internal Vector3 FromMember(Vector3 memberLocal)
+        internal Vector3 FromMember(Vector3 memberLocal) => FromMember(Cluster, memberLocal);
+
+        /// <summary><see cref="FromMember(Vector3)"/> for a member of <paramref name="cluster"/>.</summary>
+        internal static Vector3 FromMember(FrameCluster cluster, Vector3 memberLocal)
         {
-            var origin = Cluster.MemberOrigin;
+            var origin = cluster.MemberOrigin;
             return origin == Double3.Zero ? memberLocal : (origin + memberLocal).ToVector3();
         }
 
@@ -364,7 +546,7 @@ namespace Nebula
         /// <summary>
         /// Put <paramref name="t"/> in this frame at the frame-local point <paramref name="frameLocal"/>, turned by
         /// <paramref name="localRotation"/> in the frame's axes: it is parented under the frame's root (and moved into the
-        /// frame's scene first when it is in another), as a member of the frame's cluster, and moves with it. This is
+        /// frame's scene first when it is in another), as a member of the cluster that holds that place, and moves with it. This is
         /// what a game uses to put content into a frame, instead of parenting under <see cref="Root"/> and writing a
         /// frame-local <c>localPosition</c>, which is right only while the frame's origin is zero (a ship's frame): on a
         /// worker the root's direct children carry the floating origin (<c>docs/frame-clusters.md</c> D1). The point is
@@ -377,8 +559,13 @@ namespace Nebula
         public void Attach(Transform t, Double3 frameLocal, Quaternion localRotation)
         {
             if (t == null) throw new ArgumentNullException(nameof(t));
-            var root = Root;
-            if (root == null) throw new InvalidOperationException($"{this} has no root on this process");
+            if (Root == null) throw new InvalidOperationException($"{this} has no root on this process");
+            // The cluster that owns the point's cell, else one beside it, else a new one (docs/frame-clusters.md §3). A
+            // member of another cluster of this frame moves there as a cluster change (bodies keep their motion).
+            var cluster = PhysicsFrames.ClusterForMember(this, frameLocal, t);
+            var root = cluster.Root;
+            var from = ClusterOfRoot(t.parent);
+            if (from != null && from != cluster) PhysicsFrames.MoveToCluster(this, t, cluster);
             if (t.parent != root)
             {
                 var scene = root.gameObject.scene;
@@ -389,18 +576,21 @@ namespace Nebula
                 }
                 t.SetParent(root, false);
             }
-            var cluster = Cluster;
             var written = cluster.ToMember(frameLocal);
             t.SetLocalPositionAndRotation(written, localRotation);
             cluster.Anchors[t] = new FrameCluster.Anchor { FrameLocal = frameLocal, Written = written };
+            PhysicsFrames.NoteCells(this, cluster, t, frameLocal);
         }
 
         /// <summary><see cref="Attach(Transform, Double3, Quaternion)"/> with the frame's own axes.</summary>
         public void Attach(Transform t, Double3 frameLocal) => Attach(t, frameLocal, Quaternion.identity);
 
         /// <summary>Whether <paramref name="t"/> stands in the frame exactly where <see cref="Attach(Transform, Double3, Quaternion)"/> put it at <paramref name="frameLocal"/>.</summary>
-        internal bool IsAttachedAt(Transform t, Double3 frameLocal) =>
-            t != null && Root != null && t.parent == Root && Cluster.Anchors.TryGetValue(t, out var a) && a.Written.Equals(t.localPosition) && a.FrameLocal == frameLocal;
+        internal bool IsAttachedAt(Transform t, Double3 frameLocal)
+        {
+            var c = t != null ? ClusterOfRoot(t.parent) : null;
+            return c != null && c.Anchors.TryGetValue(t, out var a) && a.Written.Equals(t.localPosition) && a.FrameLocal == frameLocal;
+        }
 
         internal PhysicsFrameState _state;
         private Vector3 _lastVelocity;
@@ -462,7 +652,8 @@ namespace Nebula
             public bool Enabled;
         }
         internal GameObject Content;
-        internal bool OwnsScene;
+        /// <summary>The first cluster's scene is the frame's own (it goes back to the pool when the frame is released).</summary>
+        internal bool OwnsScene { get => _clusters[0].OwnsScene; set => _clusters[0].OwnsScene = value; }
 
         // ---- render pose and render origin (D11, D25)
 
@@ -747,7 +938,7 @@ namespace Nebula
     /// (<c>docs/container-tree.md</c> §3): scene lifetime and pooling, interior colliders, frame state, conversion
     /// between spaces, the crossing policy, and — on a client — composing the frames into one rendered world.
     /// </summary>
-    public static class PhysicsFrames
+    public static partial class PhysicsFrames
     {
         private static readonly List<PhysicsFrame> Frames = new List<PhysicsFrame>();
         private static readonly Stack<Scene> Pool = new Stack<Scene>();
@@ -767,7 +958,7 @@ namespace Nebula
         internal static Action<Scene> SceneDisposer;
 
         /// <summary>How many emptied frame scenes are kept for reuse, so a carrier spawning and despawning does not create and unload a scene each time (D13).</summary>
-        public static int PoolSize = 8;
+        public static int PoolSize = 32;
 
         /// <summary>Every frame this process holds.</summary>
         public static IReadOnlyList<PhysicsFrame> All => Frames;
@@ -892,21 +1083,35 @@ namespace Nebula
             Frames.Remove(frame);
             var owner = frame.Owner;
             if (!ReferenceEquals(owner, null)) owner.Frame = null;
-            // Nothing networked may go down with the root: an entity still under it would be destroyed without a despawn.
-            if (frame.Root != null)
+            // Nothing networked may go down with a root: an entity still under it would be destroyed without a despawn.
+            var clusters = frame.Clusters;
+            for (int c = clusters.Count - 1; c >= 0; c--)
             {
-                var home = owner != null ? owner.gameObject.scene : SceneManager.GetActiveScene();
-                var stranded = frame.Root.GetComponentsInChildren<NetworkIdentity>(true);
-                foreach (var e in stranded)
+                var cluster = clusters[c];
+                if (cluster.Root != null)
                 {
-                    if (e == null || e.transform.parent == null) continue;
-                    e.transform.SetParent(null, true);
-                    if (home.IsValid() && e.gameObject.scene != home) SceneManager.MoveGameObjectToScene(e.gameObject, home);
+                    var home = owner != null ? owner.gameObject.scene : SceneManager.GetActiveScene();
+                    var stranded = cluster.Root.GetComponentsInChildren<NetworkIdentity>(true);
+                    foreach (var e in stranded)
+                    {
+                        if (e == null || e.transform.parent == null) continue;
+                        e.transform.SetParent(null, true);
+                        if (home.IsValid() && e.gameObject.scene != home) SceneManager.MoveGameObjectToScene(e.gameObject, home);
+                    }
+                    Destroy(cluster.Root.gameObject);
                 }
-                Destroy(frame.Root.gameObject);
+                cluster.Anchors.Clear();
+                cluster.Cells.Clear();
+                if (c > 0)
+                {
+                    if (cluster.OwnsScene) ReturnScene(cluster.Scene);
+                    cluster.Scene = default;
+                    cluster.Released = true;
+                    frame.RemoveCluster(cluster);
+                }
             }
+            if (Current != null && Current.Frame == frame) Current = null;
             if (frame.Pivot != null) Destroy(frame.Pivot.gameObject);
-            frame.Cluster.Anchors.Clear();
             foreach (var pair in frame.Clones) if (!ReferenceEquals(pair.Value, null)) CloneSources.Remove(pair.Value);
             frame.Clones.Clear();
             frame.Links.Clear();
@@ -924,7 +1129,7 @@ namespace Nebula
                 if (Frames[i].Owner == null) Release(Frames[i]);
         }
 
-        private static Scene TakeScene(out bool owns)
+        internal static Scene TakeScene(out bool owns)
         {
             owns = true;
             while (Pool.Count > 0)
@@ -941,7 +1146,7 @@ namespace Nebula
             return default;
         }
 
-        private static void ReturnScene(Scene scene)
+        internal static void ReturnScene(Scene scene)
         {
             if (!scene.IsValid()) return;
             // An emptied scene is only worth keeping while it is really empty.
@@ -1070,7 +1275,7 @@ namespace Nebula
         {
             if (frame.Clones.Count == 0 || frame.Owner == null) return;
             var owner = frame.Owner.transform;
-            bool steps = !placing && frame.OwnsScene && !RendersFrames && frame.Root != null;
+            bool steps = !placing && !RendersFrames && frame.Root != null;
             // A copy is composed and re-posed only when its source's pose relative to the owner changed: each transform between the
             // sources and the owner is read once (copies share their parents) and compared with what the last sync read. A ship's
             // interior has hundreds of copies; composing every one every tick cost a worker 0.2-0.3 ms a tick per ship, and the
@@ -1115,11 +1320,13 @@ namespace Nebula
                     }
                     else
                     {
-                        // A copy is a member of the frame: under the root it carries the floating origin on a worker (D1).
-                        var member = frame.ToMember(position);
+                        // A copy is a member of the frame: under its cluster's root it carries the floating origin on a
+                        // worker (D1).
+                        var cluster = frame.ClusterOfMember(t);
+                        var member = PhysicsFrame.ToMember(cluster, position);
                         if (t.localPosition != member || t.localRotation != rotation)
                         {
-                            if (steps) MoveKinematic(frame, pair.Value, position, rotation);
+                            if (steps && cluster.OwnsScene) MoveKinematic(frame, pair.Value, position, rotation);
                             else
                             {
                                 t.localPosition = member;
@@ -1215,8 +1422,10 @@ namespace Nebula
             moving.Position = localPosition;
             moving.Rotation = localRotation;
             frame.MovingClones[clone] = moving;
-            var root = frame.Root;
-            moving.Body.MovePosition(root.TransformPoint(frame.ToMember(localPosition)));
+            // In the copy's own cluster: the member's root and origin (docs/frame-clusters.md §5).
+            var cluster = frame.ClusterOfMember(clone.transform);
+            var root = cluster.Root;
+            moving.Body.MovePosition(root.TransformPoint(PhysicsFrame.ToMember(cluster, localPosition)));
             moving.Body.MoveRotation(root.rotation * localRotation);
         }
 
@@ -1245,8 +1454,12 @@ namespace Nebula
         {
             for (int i = 0; i < Frames.Count; i++)
             {
-                var s = Frames[i].Scene;
-                if (Frames[i].OwnsScene && s.IsValid() && s.isLoaded) s.GetPhysicsScene().Simulate(dt);
+                var clusters = Frames[i].Clusters;
+                for (int c = 0; c < clusters.Count; c++)
+                {
+                    var s = clusters[c].Scene;
+                    if (clusters[c].OwnsScene && s.IsValid() && s.isLoaded) s.GetPhysicsScene().Simulate(dt);
+                }
             }
         }
 
@@ -1379,19 +1592,46 @@ namespace Nebula
         /// <summary><see cref="ShiftOrigin(PhysicsFrame, Vector3)"/> to an origin given in double.</summary>
         public static void ShiftOrigin(PhysicsFrame frame, Double3 origin)
         {
-            if (frame == null || frame.Root == null || !FrameCluster.MembersCarryOrigin) return;
-            var cluster = frame.Cluster;
+            if (frame == null || frame.Root == null) return;
+            ShiftOrigin(frame.Cluster, origin);
+        }
+
+        /// <summary>Move one cluster's floating origin (<see cref="ShiftOrigin(PhysicsFrame, Double3)"/> names the current one).</summary>
+        internal static void ShiftOrigin(FrameCluster cluster, Double3 origin)
+        {
+            var frame = cluster.Frame;
+            if (cluster.Root == null || !FrameCluster.MembersCarryOrigin) return;
             if (cluster.Origin == origin) return;
             var delta = (cluster.Origin - origin).ToVector3();
-            BeginRebase();
-            cluster.Origin = origin;
-            cluster.MoveMembers(origin);
-            NetworkIdentity.ShiftFrameIn(frame.Owner, delta);
-            ContainerRegistry.RefreshCaches();
-            Physics.SyncTransforms();
-            EndRebase();
-            frame.RaiseShifted(delta);
+            var previous = Current;
+            Current = cluster;
+            try
+            {
+                // A body under a moved member wakes on the move; one that slept goes back to sleep (docs/frame-clusters.md §9).
+                _sleepers.Clear();
+                var root = cluster.Root;
+                for (int i = 0; i < root.childCount; i++)
+                {
+                    root.GetChild(i).GetComponentsInChildren(true, _sleeperScratch);
+                    for (int b = 0; b < _sleeperScratch.Count; b++) if (_sleeperScratch[b].IsSleeping()) _sleepers.Add(_sleeperScratch[b]);
+                }
+                _sleeperScratch.Clear();
+                BeginRebase();
+                cluster.Origin = origin;
+                cluster.MoveMembers(origin);
+                NetworkIdentity.ShiftFrameIn(frame.Owner, delta, frame.Clusters.Count > 1 ? cluster : null);
+                ContainerRegistry.RefreshCaches();
+                Physics.SyncTransforms();
+                for (int i = 0; i < _sleepers.Count; i++) if (_sleepers[i] != null) _sleepers[i].Sleep();
+                _sleepers.Clear();
+                EndRebase();
+                frame.RaiseShifted(delta);
+            }
+            finally { Current = previous; }
         }
+
+        private static readonly List<Rigidbody> _sleepers = new List<Rigidbody>();
+        private static readonly List<Rigidbody> _sleeperScratch = new List<Rigidbody>();
 
         // ---- motion samples across an origin shift
         //
@@ -1476,9 +1716,13 @@ namespace Nebula
         /// else <paramref name="near"/> snapped to <see cref="OriginShiftStep"/>, level with the origin for a frame that
         /// keeps it level. The worker's rule and the predicting client's, so both simulate about the same point.
         /// </summary>
-        internal static bool NextOrigin(PhysicsFrame frame, Double3 near, out Double3 origin)
+        internal static bool NextOrigin(PhysicsFrame frame, Double3 near, out Double3 origin) => NextOrigin(frame.Cluster, near, out origin);
+
+        /// <summary><see cref="NextOrigin(PhysicsFrame, Double3, out Double3)"/> for one cluster's origin.</summary>
+        internal static bool NextOrigin(FrameCluster cluster, Double3 near, out Double3 origin)
         {
-            var current = frame.Cluster.Origin;
+            var frame = cluster.Frame;
+            var current = cluster.Origin;
             origin = current;
             if (frame.KeepOriginLevel) near.Y = current.Y;
             var d = near - current;
@@ -1514,8 +1758,9 @@ namespace Nebula
         internal static bool IsPlacedAt(Container parent, Transform t, Double3 local, Vector3 approximate)
         {
             var frame = parent.Frame;
-            if (frame != null && frame.Root != null && t.parent == frame.Root)
-                return frame.IsAttachedAt(t, local) || frame.FromMember(t.localPosition) == approximate;
+            var cluster = frame != null && t != null ? frame.ClusterOfRoot(t.parent) : null;
+            if (cluster != null)
+                return frame.IsAttachedAt(t, local) || PhysicsFrame.FromMember(cluster, t.localPosition) == approximate;
             return t.localPosition == approximate;
         }
 
@@ -1528,7 +1773,7 @@ namespace Nebula
         {
             var parent = c.FixedParent;
             var frame = parent != null ? parent.Frame : null;
-            if (frame != null && frame.Root != null && c.transform.parent == frame.Root) return frame.PlacedPosition(c.transform);
+            if (frame != null && frame.ClusterOfRoot(c.transform.parent) != null) return frame.PlacedPosition(c.transform);
             return Double3.From(c.transform.localPosition);
         }
 
@@ -1540,7 +1785,7 @@ namespace Nebula
         {
             var space = c.Space;
             var frame = space != null ? space.Frame : null;
-            if (frame != null && frame.Root != null && IsUnder(c.transform, frame.Root)) return frame.LocalOf(c.transform);
+            if (frame != null && frame.ClusterUnder(c.transform) != null) return frame.LocalOf(c.transform);
             return Double3.From(c.transform.localPosition);
         }
 
@@ -1656,20 +1901,21 @@ namespace Nebula
                 scale = t.lossyScale;
                 return;
             }
-            if (root != null && t == root)
+            var under = root != null ? frame.ClusterUnder(t) : null;
+            if (under != null && t == under.Root)
             {
                 // The root's own origin is frame-local MemberOrigin: zero on a client, the floating origin on a worker,
                 // whose members carry it (docs/frame-clusters.md D1).
-                position = frame.Cluster.MemberOrigin;
+                position = under.MemberOrigin;
                 rotation = Quaternion.identity;
                 scale = Vector3.one;
                 return;
             }
-            if (root != null && IsUnder(t, root))
+            if (under != null)
             {
-                position = frame.PointOf(t, Vector3.zero);
-                rotation = Quaternion.Inverse(root.rotation) * t.rotation;
-                scale = Divided(t.lossyScale, root.lossyScale);
+                position = under.MemberOrigin + PointIn(t, Vector3.zero, under.Root);
+                rotation = Quaternion.Inverse(under.Root.rotation) * t.rotation;
+                scale = Divided(t.lossyScale, under.Root.lossyScale);
                 return;
             }
             if (InSimulationPose(space))
@@ -1715,7 +1961,10 @@ namespace Nebula
         {
             var policy = CrossingPolicy;
             if (policy == null) return FrameCrossing.Allow;
-            try { return policy.Decide(entity, frame, leaving, from, to); }
+            try
+            {
+                using (Enter(entity)) return policy.Decide(entity, frame, leaving, from, to);
+            }
             catch (Exception e)
             {
                 NebulaLog.Error($"IFrameCrossingPolicy.Decide threw for {entity}: {e}");
