@@ -579,7 +579,7 @@ namespace Nebula.World
             // A client draws its physics frames posed at their carriers (docs/container-tree.md D11): the carriers just
             // moved, so the frames, and everything standing in them, move now (controllers still suspended), not at the
             // client's next render pose. An origin rule run later this frame reads them where the origin put them.
-            PhysicsFrames.PoseForRender();
+            PhysicsFrames.PoseForRenderAfterShift();
             Resume();
             Physics.SyncTransforms();
         }

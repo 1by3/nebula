@@ -176,7 +176,7 @@ namespace Nebula
             PhysicsFrames.Rebase(0UL, delta);
             Physics.SyncTransforms();
             // A client's physics frames are posed at their carriers, which just moved: pose them now (container-tree D11).
-            PhysicsFrames.PoseForRender();
+            PhysicsFrames.PoseForRenderAfterShift();
             NebulaLog.Debugf($"origin shifted to cell {WorldOrigin.Cell} (delta {delta})");
         }
     }

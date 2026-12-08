@@ -1288,6 +1288,7 @@ namespace Nebula
             CloneSources.Clear();
             _simulating = null;
             _held = false;
+            _followHeld = false;
             _releaseHooked = false;
             CrossingPolicy = null;
             RenderAnchor = null;
@@ -2335,9 +2336,46 @@ namespace Nebula
         /// <see cref="NebulaClient"/> every rendered frame after remote entities were interpolated, and after every origin
         /// shift of the scope (<c>RuntimeGrid.ShiftOrigin</c>, <c>RuntimeGrid.ShiftOriginTo</c>), so what stands in a
         /// frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation
-        /// pose. Each frame's origin first follows the render anchor (<see cref="RenderAnchor"/>, D29).
+        /// pose. Each frame's origin first follows the render anchor (<see cref="RenderAnchor"/>, D29), except right
+        /// after a prediction step or a scope shift moved it, when the anchor (a camera placed in <c>LateUpdate</c>) may
+        /// not have caught up: the origin moves at most once a frame (NEB-519).
         /// </summary>
         public static void PoseForRender()
+        {
+            // The origin follows the render anchor here, once a frame, unless something has moved it since the last
+            // time or may have left the anchor stale (NEB-519): see _followHeld.
+            bool follow = !_followHeld;
+            _followHeld = false;
+            PoseForRender(follow);
+        }
+
+        /// <summary>
+        /// Client: <see cref="PoseForRender()"/> right after the scope's origin moved (<c>RuntimeGrid.ShiftOrigin</c>,
+        /// <c>NebulaWorld</c>'s shift): every frame posed at once, its origin left where it is. A camera placed by the game
+        /// later in the frame still stands where the shift found it, so following it now would move the origin the wrong
+        /// way and back (NEB-519); the next per-frame pose does not follow either, and the one after reads the camera
+        /// where the game has put it.
+        /// </summary>
+        internal static void PoseForRenderAfterShift()
+        {
+            _followHeld = true;
+            PoseForRender(false);
+        }
+
+        /// <summary>
+        /// Set when a frame's origin was moved for a prediction step or the scope's origin moved: the next
+        /// <see cref="PoseForRender()"/> does not follow the render anchor, which may still be where it was before (a
+        /// camera placed in <c>LateUpdate</c> after a teleport). The origin moves at most once a frame (NEB-519).
+        /// </summary>
+        private static bool _followHeld;
+
+        /// <summary>Forget a pending <see cref="_followHeld"/> (tests: one test's last step must not hold the next test's first pose).</summary>
+        internal static void ForgetFollowHold() => _followHeld = false;
+
+        /// <summary>How many times a client has moved a frame's origin to follow the render anchor or what it predicts (tests).</summary>
+        internal static long ClientOriginMoves;
+
+        private static void PoseForRender(bool follow)
         {
             if (!RendersFrames) return;
             // The draw hooks carry the scene's render origin too (SceneRenderOrigin), which a client needs with no frames.
@@ -2352,7 +2390,7 @@ namespace Nebula
                 if (Frames[i] != null && Frames[i].Owner != null) PoseOrder.Add(Frames[i]);
             PoseOrder.Sort(ByDepth);
             for (int i = 0; i < PoseOrder.Count; i++)
-                if (PoseOrder[i] != _simulating) PoseForRender(PoseOrder[i]);
+                if (PoseOrder[i] != _simulating) PoseForRender(PoseOrder[i], follow);
             PoseOrder.Clear();
             // Queries made while rendering (the crosshair's interaction ray) must meet the frames where they are drawn.
             Physics.SyncTransforms();
@@ -2367,7 +2405,7 @@ namespace Nebula
         /// A transform already at its pose is not written (NEB-445): any write, even of the same value, marks every
         /// collider under it as moved, and the next <see cref="Physics.SyncTransforms"/> then rewrites all of them.
         /// </summary>
-        private static void PoseForRender(PhysicsFrame frame)
+        private static void PoseForRender(PhysicsFrame frame, bool follow = true)
         {
             if (frame.Cluster.Root == null || frame.Owner == null) return;
             var t = frame.Owner.transform;
@@ -2380,7 +2418,7 @@ namespace Nebula
             frame._renderRotation = rotation;
             frame._renderScale = scale;
             frame._posed = true;
-            FollowAnchor(frame);
+            if (follow) FollowAnchor(frame);
             var origin = frame.Cluster.Origin;
             frame._pivotScene = origin == Double3.Zero ? precise : frame.LocalToRenderPrecise(origin);
             var pivot = frame.Pivot;
@@ -2443,7 +2481,11 @@ namespace Nebula
                 local = frame.RenderToLocalPrecise(Double3.From(anchor.position));
                 if (!Inside(frame.Owner, local)) return;
             }
-            if (NextOrigin(frame, local, out var origin)) ShiftOrigin(cluster, origin);
+            if (NextOrigin(frame, local, out var origin))
+            {
+                ClientOriginMoves++;
+                ShiftOrigin(cluster, origin);
+            }
         }
 
         /// <summary>Whether a frame-local point is inside the frame's container (its size about its centre; an unsized container holds everything).</summary>
@@ -2659,7 +2701,14 @@ namespace Nebula
             }
             else SetPose(frame.Cluster.Root, Vector3.zero, Quaternion.identity, Vector3.one);
             // At the simulation pose already, so the shift's own sync is the step's.
-            if (predicted != null && frame.UseRenderOrigin && NextOrigin(frame, LocalPositionIn(frame, predicted), out var origin)) ShiftOrigin(frame.Cluster, origin);
+            if (predicted != null && frame.UseRenderOrigin && NextOrigin(frame, LocalPositionIn(frame, predicted), out var origin))
+            {
+                ClientOriginMoves++;
+                ShiftOrigin(frame.Cluster, origin);
+                // The render anchor may not have caught up yet (a camera placed in LateUpdate after a teleport): this
+                // frame's pose does not move the origin back to it (NEB-519).
+                _followHeld = true;
+            }
             Physics.SyncTransforms();
         }
 
@@ -2764,7 +2813,9 @@ namespace Nebula
             _simulating = null;
             _held = false;
             if (frame == null) return;
-            PoseForRender(frame);
+            // Back to the drawn pose about the origin the step used: the origin follows the render anchor only in the
+            // per-frame pose, after the game has placed its camera (NEB-519).
+            PoseForRender(frame, false);
             if (sync) Physics.SyncTransforms();
         }
 
