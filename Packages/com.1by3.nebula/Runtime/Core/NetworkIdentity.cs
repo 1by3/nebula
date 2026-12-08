@@ -817,7 +817,7 @@ namespace Nebula
             var space = Space;
             var position = PhysicsFrames.ConvertLocal(localPosition, frame, space);
             var rotation = PhysicsFrames.ConvertLocal(localRotation, frame, space);
-            var root = Container != null ? Container.ContentRoot : null;
+            var root = Container != null ? Container.ContentRootNow : null;
             var t = transform;
             // Directly in a frame: under the root of whichever cluster owns the place (docs/frame-clusters.md §3).
             var own = Container != null && Container.Frame != null ? Container.Frame.ClusterOfRoot(t.parent) : null;
@@ -2133,7 +2133,7 @@ namespace Nebula
             if (reparent && !IsSceneEntity)
             {
                 // Under the container's content root: its physics frame's root when it has one, its transform otherwise.
-                var root = container != null ? container.ContentRoot : null;
+                var root = container != null ? container.ContentRootNow : null;
                 // A frame simulated in several clusters (docs/frame-clusters.md): the root of the cluster that owns where
                 // the entity will stand, and a move within the frame between two clusters keeps its frame-local pose.
                 var frameOfTo = toSpace != null ? toSpace.Frame : null;
@@ -2384,7 +2384,7 @@ namespace Nebula
                 // on a worker (docs/frame-clusters.md D1); the frame-local one is the origin plus it, taken in double.
                 var cluster = Container.Frame != null ? Container.Frame.ClusterOfRoot(transform.parent) : null;
                 if (cluster != null) return PhysicsFrame.FromMember(cluster, transform.localPosition);
-                var root = Container.ContentRoot;
+                var root = Container.ContentRootNow;
                 bool framed = root != Container.transform;
                 if (transform.parent == root) return transform.localPosition;
                 // Not parented (a scene entity): a framed container's contents are already in its local coordinates
@@ -2398,7 +2398,7 @@ namespace Nebula
             get
             {
                 if (Container == null) return transform.rotation;
-                var root = Container.ContentRoot;
+                var root = Container.ContentRootNow;
                 if (transform.parent == root || (Container.Frame != null && Container.Frame.ClusterOfRoot(transform.parent) != null)) return transform.localRotation;
                 return root != Container.transform ? Quaternion.Inverse(root.rotation) * transform.rotation : Container.InverseRotation * transform.rotation;
             }
@@ -2415,7 +2415,7 @@ namespace Nebula
             if (container != null)
             {
                 var t = transform;
-                var root = container.ContentRoot;
+                var root = container.ContentRootNow;
                 var cluster = container.Frame != null ? container.Frame.ClusterOfRoot(t.parent) : null;
                 if (cluster != null)
                 {

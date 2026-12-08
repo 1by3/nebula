@@ -1266,9 +1266,9 @@ namespace Nebula
         {
             var space = c.InnerSpace;
             var frame = space != null ? space.Frame : null;
-            if (frame == null || frame.Root == null || !PhysicsFrames.RendersFrames) return c.ToWorld(local);
+            if (frame == null || frame.Cluster.Root == null || !PhysicsFrames.RendersFrames) return c.ToWorld(local);
             if (c.OwnPhysicsFrame) return frame.LocalToRenderPrecise(Double3.From(local)).ToVector3();
-            if (!PhysicsFrames.IsUnder(c.transform, frame.Root)) return c.ToWorld(local);
+            if (!PhysicsFrames.IsUnder(c.transform, frame.Cluster.Root)) return c.ToWorld(local);
             return frame.LocalToRenderPrecise(frame.PointOf(c.transform, local)).ToVector3();
         }
 
@@ -1277,10 +1277,10 @@ namespace Nebula
         {
             var space = c.InnerSpace;
             var frame = space != null ? space.Frame : null;
-            if (frame == null || frame.Root == null || !PhysicsFrames.RendersFrames) return c.ToLocal(world);
+            if (frame == null || frame.Cluster.Root == null || !PhysicsFrames.RendersFrames) return c.ToLocal(world);
             var inFrame = frame.RenderToLocalPrecise(Double3.From(world));
             if (c.OwnPhysicsFrame) return inFrame.ToVector3();
-            if (!PhysicsFrames.IsUnder(c.transform, frame.Root)) return c.ToLocal(world);
+            if (!PhysicsFrames.IsUnder(c.transform, frame.Cluster.Root)) return c.ToLocal(world);
             return frame.PointFrom(inFrame, c.transform);
         }
 
@@ -1288,10 +1288,10 @@ namespace Nebula
         private static PhysicsFrame FrameOf(Container c)
         {
             if (c == null) return null;
-            if (c.OwnPhysicsFrame) return c.Frame != null && c.Frame.Root != null ? c.Frame : null;
+            if (c.OwnPhysicsFrame) return c.Frame != null && c.Frame.Cluster.Root != null ? c.Frame : null;
             var space = c.Space;
             var frame = space != null ? space.Frame : null;
-            return frame != null && frame.Root != null && PhysicsFrames.IsUnder(c.transform, frame.Root) ? frame : null;
+            return frame != null && frame.Cluster.Root != null && PhysicsFrames.IsUnder(c.transform, frame.Cluster.Root) ? frame : null;
         }
 
         /// <summary>Re-run every predicted tick after <paramref name="serverTick"/> from the state just applied, recording where each ended.</summary>

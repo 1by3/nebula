@@ -31,7 +31,7 @@ namespace Nebula
                 var cluster = frame.ClusterUnder(container.transform);
                 if (cluster != null) return cluster.Scene;
             }
-            return frame.Scene;
+            return frame.Cluster.Scene;
         }
 
         /// <summary>
@@ -46,7 +46,7 @@ namespace Nebula
             var frame = space != null ? space.Frame : null;
             if (frame == null || container != space || frame.Clusters.Count < 2) return SceneOf(container);
             var cluster = ClusterOfFace(face, space);
-            return cluster != null ? cluster.Scene : frame.Scene;
+            return cluster != null ? cluster.Scene : frame.Cluster.Scene;
         }
 
         /// <summary>The cluster of <paramref name="space"/>'s frame a portal's face stands in: the one that owns its place, else the current one.</summary>
@@ -71,7 +71,7 @@ namespace Nebula
         {
             if (space == null) return new PortalFaceFrame(ContainerRegistry.ToFrame(face.Origin, face.Scope), face.Rotation);
             var frame = space.Frame;
-            if (frame == null || !frame.Scene.IsValid()) return default;
+            if (frame == null || !frame.Cluster.Scene.IsValid()) return default;
             var scopePoint = ContainerRegistry.ToFramePrecise(face.Origin, face.Scope);
             var local = PhysicsFrames.ConvertLocal(scopePoint, null, space);
             var localRotation = Normalized(PhysicsFrames.ConvertLocal(face.Rotation, null, space));
@@ -82,7 +82,7 @@ namespace Nebula
                 using (PhysicsFrames.Enter(cluster))
                 {
                     var position = frame.LocalToSimulation(local);
-                    var rotation = frame.Root != null ? frame.Root.rotation * localRotation : localRotation;
+                    var rotation = frame.Cluster.Root != null ? frame.Cluster.Root.rotation * localRotation : localRotation;
                     return new PortalFaceFrame(position, Normalized(rotation));
                 }
             }

@@ -1157,7 +1157,7 @@ namespace Nebula
             inFrame = default;
             if (!c.FixedInFrame) return null;
             var space = c.Space;
-            var root = space != null && space.Frame != null ? space.Frame.Root : null;
+            var root = space != null && space.Frame != null ? space.Frame.Cluster.Root : null;
             if (root == null) return null;
             // The root of the cluster the box hangs under (docs/frame-clusters.md): its turn and scale are what the box's
             // size is measured against.
@@ -1189,7 +1189,7 @@ namespace Nebula
         {
             // Through the cluster current, else the one whose region holds the box's centre (docs/frame-clusters.md D12).
             var cluster = frame.ClusterForSimulation(world.center);
-            var root = cluster.Root != null ? cluster.Root : frame.Root;
+            var root = cluster.Root != null ? cluster.Root : frame.Cluster.Root;
             var m = root.worldToLocalMatrix;
             var c = PhysicsFrame.FromMember(cluster, m.MultiplyPoint3x4(world.center));
             var e = world.extents;
@@ -1267,7 +1267,7 @@ namespace Nebula
                 return;
             }
             if (!FrameHash.TryGetValue(space, out var hash) || hash.Count == 0) return;
-            var root = space.Frame != null ? space.Frame.Root : null;
+            var root = space.Frame != null ? space.Frame.Cluster.Root : null;
             if (root == null) return;
             var local = InRoot(space.Frame, bounds);
             RuntimeSeen.Clear();
@@ -1289,7 +1289,7 @@ namespace Nebula
             foreach (var kv in FrameHash)
             {
                 var space = kv.Key;
-                var root = space != null && space.Frame != null ? space.Frame.Root : null;
+                var root = space != null && space.Frame != null ? space.Frame.Cluster.Root : null;
                 if (root == null || kv.Value.Count == 0) continue;
                 var local = InRoot(space.Frame, bounds);
                 CollectHashed(kv.Value, RuntimeSeen, BucketOf(local.min), BucketOf(local.max), result);

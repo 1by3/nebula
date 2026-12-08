@@ -41,28 +41,36 @@ namespace Nebula
         /// <summary>The cluster size, in metres, past which the worker warns (<see cref="LargestClusterExtent"/>): 16 km, where floats are 2 mm apart at the ends.</summary>
         public static float ClusterExtentWarning = 16384f;
 
-        /// <summary>What <see cref="Enter(NetworkIdentity)"/> and <see cref="Enter(FrameCluster)"/> return: disposing it puts the previous current cluster back.</summary>
-        internal readonly struct CurrentScope : IDisposable
+        /// <summary>
+        /// What <see cref="Near(Component)"/> and <see cref="Near(PhysicsFrame, Double3)"/> return: while it is open, the
+        /// cluster it names is <see cref="Current"/>, as inside that entity's callback. Disposing it puts the previous
+        /// current cluster back; a second <c>Dispose</c> does nothing. Use it in a <c>using</c> statement. A default
+        /// (empty) scope changes nothing.
+        /// </summary>
+        public struct NearScope : IDisposable
         {
             private readonly FrameCluster _previous;
-            private readonly bool _set;
+            private bool _set;
 
-            internal CurrentScope(FrameCluster previous)
+            internal NearScope(FrameCluster previous)
             {
                 _previous = previous;
                 _set = true;
             }
 
+            /// <summary>Put back the current cluster this scope replaced. Does nothing the second time, or for an empty scope.</summary>
             public void Dispose()
             {
-                if (_set) Current = _previous != null && _previous.Released ? null : _previous;
+                if (!_set) return;
+                _set = false;
+                Current = _previous != null && _previous.Released ? null : _previous;
             }
         }
 
         /// <summary>Make <paramref name="cluster"/> current until the returned scope is disposed.</summary>
-        internal static CurrentScope Enter(FrameCluster cluster)
+        internal static NearScope Enter(FrameCluster cluster)
         {
-            var scope = new CurrentScope(Current);
+            var scope = new NearScope(Current);
             Current = cluster;
             return scope;
         }
@@ -71,7 +79,7 @@ namespace Nebula
         /// Make the cluster <paramref name="entity"/> is simulated in current until the returned scope is disposed (none,
         /// for an entity in no frame). Does nothing on a client.
         /// </summary>
-        internal static CurrentScope Enter(NetworkIdentity entity)
+        internal static NearScope Enter(NetworkIdentity entity)
         {
             if (RendersFrames || ReferenceEquals(entity, null) || entity == null) return default;
             return Enter(SimulationClusterOf(entity));
@@ -255,7 +263,7 @@ namespace Nebula
         /// </summary>
         internal static void FitMember(PhysicsFrame frame, Transform t)
         {
-            if (frame == null || t == null || frame.Root == null || !MayChangeCluster(frame)) return;
+            if (frame == null || t == null || frame.Cluster.Root == null || !MayChangeCluster(frame)) return;
             var own = frame.ClusterOfRoot(t.parent);
             if (own == null) return;
             var at = own.Anchors.TryGetValue(t, out var anchor) && anchor.Written.Equals(t.localPosition) ? anchor.FrameLocal : own.MemberOrigin + t.localPosition;

@@ -224,7 +224,10 @@ namespace Nebula
         /// large frame on a worker has a root per cluster: use <see cref="ContentRootAt(Double3)"/> to find the one for a
         /// place.
         /// </summary>
-        public Transform ContentRoot => Frame != null && Frame.Root != null ? Frame.Root : transform;
+        public Transform ContentRoot => Frame != null && Frame.Cluster.Root != null ? Frame.Root : transform;
+
+        /// <summary><see cref="ContentRoot"/> for Nebula's own code: the current cluster's root, else the primary's, without the ambiguity warning.</summary>
+        internal Transform ContentRootNow => Frame != null && Frame.Cluster.Root != null ? Frame.Cluster.Root : transform;
 
         /// <summary>
         /// <see cref="ContentRoot"/> for something that will stand at <paramref name="local"/>, a point in this container's
@@ -233,7 +236,7 @@ namespace Nebula
         /// otherwise.
         /// </summary>
         public Transform ContentRootAt(Double3 local) =>
-            Frame != null && Frame.Root != null ? PhysicsFrames.ClusterForMember(Frame, local, null).Root : transform;
+            Frame != null && Frame.Cluster.Root != null ? PhysicsFrames.ClusterForMember(Frame, local, null).Root : transform;
 
         /// <summary>The physics frame this container owns (<see cref="OwnPhysicsFrame"/>) on this process, or null while it has none.</summary>
         public PhysicsFrame Frame { get; internal set; }

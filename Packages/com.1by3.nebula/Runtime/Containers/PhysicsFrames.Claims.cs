@@ -103,13 +103,33 @@ namespace Nebula
         private static readonly HashSet<string> _warnedSites = new HashSet<string>();
         private static float _lastWalk = float.NegativeInfinity;
 
-        /// <summary>Warn once per call site outside Nebula (development builds and the Editor only).</summary>
-        private static void WarnOnce(string message)
+        /// <summary>The least time, in seconds, between two stack walks of <see cref="WarnOnce"/>. Tests set it to zero.</summary>
+        internal static float WarnWalkInterval = 0.5f;
+
+        /// <summary>Forget the call sites warned about (tests).</summary>
+        internal static void ResetWarnings()
+        {
+            _warnedSites.Clear();
+            _lastWalk = float.NegativeInfinity;
+        }
+
+        /// <summary>
+        /// A frame-wide member was read with several clusters and no current one (D7): warn the call site once. Called
+        /// only from the Editor and development builds (<see cref="PhysicsFrame.Answering"/>).
+        /// </summary>
+        internal static void WarnAmbiguousRead(PhysicsFrame frame) =>
+            WarnOnce($"{frame} has {frame.Clusters.Count} clusters and none is current here, so a frame-wide member (Root, Scene, PhysicsScene, Origin, ContentRoot) answered for its primary cluster, which may not be where this code works. Use frame.PhysicsSceneAt(position) or frame.SimulationToLocalPrecise(position) for a position, frame.ClusterOf(component) for a thing, or wrap the code in using (PhysicsFrames.Near(entity)) (docs/frame-clusters.md D7).", false);
+
+        /// <summary>
+        /// Warn once per call site outside Nebula (development builds and the Editor only). With
+        /// <paramref name="nebulaSites"/> false, a call made by Nebula alone (no game frame on the stack) is not warned.
+        /// </summary>
+        private static void WarnOnce(string message, bool nebulaSites = true)
         {
             if (!Debug.isDebugBuild && !Application.isEditor) return;
             // A stack walk costs tens of microseconds: at most one every half second, and none after 64 sites.
             float now = Time.realtimeSinceStartup;
-            if (_warnedSites.Count >= 64 || now - _lastWalk < 0.5f) return;
+            if (_warnedSites.Count >= 64 || now - _lastWalk < WarnWalkInterval) return;
             _lastWalk = now;
             var trace = new System.Diagnostics.StackTrace(2, false);
             string site = null;
@@ -121,10 +141,14 @@ namespace Nebula
                 site = $"{method.DeclaringType.FullName}.{method.Name}@{trace.GetFrame(i).GetILOffset()}";
                 break;
             }
-            if (site == null && trace.FrameCount > 0)
+            if (site == null)
             {
-                var m = trace.GetFrame(0).GetMethod();
-                site = m != null ? $"{m.DeclaringType?.FullName}.{m.Name}@{trace.GetFrame(0).GetILOffset()}" : "?";
+                if (!nebulaSites) return;
+                if (trace.FrameCount > 0)
+                {
+                    var m = trace.GetFrame(0).GetMethod();
+                    site = m != null ? $"{m.DeclaringType?.FullName}.{m.Name}@{trace.GetFrame(0).GetILOffset()}" : "?";
+                }
             }
             if (!_warnedSites.Add(site ?? "?")) return;
             NebulaLog.Warn($"{message} (at {site})");
