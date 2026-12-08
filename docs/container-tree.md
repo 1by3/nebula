@@ -141,7 +141,10 @@ the simulation space of the entity's cluster (`docs/frame-clusters.md` §4); `Up
 render space.** A worker simulates far-apart parts of one large frame in separate clusters, each with its own scene
 and origin, and names the entity's cluster as `PhysicsFrames.Current` around every callback it makes for it, so a
 frame's `Root`, `Scene`, `Origin` and conversions answer for that cluster; a simulation-space `Vector3` means something
-only together with the cluster it was read in. `NetworkIdentity.Space`, `ToScope`,
+only together with the cluster it was read in. Each cluster has its own region of simulation space (its claim,
+`docs/frame-clusters.md` D12), so a position read from a transform also names its cluster: outside a callback,
+`SimulationToLocal`, `PhysicsSceneAt` and the conversions answer by position, `PhysicsFrames.Near` makes a cluster
+current for code that has no position, and `PhysicsFrames.Offset` and `Distance` relate two things in any clusters. `NetworkIdentity.Space`, `ToScope`,
 `FromScope`, `PlaceInScope`, `PhysicsFrames.Convert`, `ConvertVelocity` and `InSimulationPose` convert explicitly.
 `NetworkIdentity.SetContainer` converts pose and velocity itself when an entity changes space on a worker (never on
 a first placement, whose pose is taken in the container's space, and never on a client, whose frames are posed).

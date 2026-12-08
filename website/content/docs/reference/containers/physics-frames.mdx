@@ -312,3 +312,66 @@ Whether `c` is reporting contacts again because its entity just changed cluster 
 | Parameter | Description |
 | --- | --- |
 | `c` | The entity, or any component on it or under it. |
+
+### Near [#near]
+
+```csharp
+public static NearScope Near(Component thing);
+public static NearScope Near(PhysicsFrame frame, Double3 frameLocal);
+```
+
+Work near `thing` from code that runs outside its callbacks (a manager on [`NebulaWorker`](/docs/reference/worker/nebula-worker)'s tick, a spawner): until the returned scope is disposed, every frame-wide member ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root), [`PhysicsFrame.Scene`](/docs/reference/containers/physics-frame#scene), [`PhysicsFrame.PhysicsScene`](/docs/reference/containers/physics-frame#physicsscene), [`PhysicsFrame.Origin`](/docs/reference/containers/physics-frame#origin)) and every conversion answers for the cluster `thing` is simulated in, exactly as inside that entity's own callback (`docs/frame-clusters.md` D7). Use it in a `using` statement or declaration; scopes nest, and disposing one puts back the cluster that was current before it. Allocates nothing.
+
+For something in no physics frame, or on a client (which keeps one cluster per frame), the scope does nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `thing` | An entity, or any component on something in a frame (a member, a child of one, an object put in with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach)). |
+
+### Offset [#offset]
+
+```csharp
+public static Vector3 Offset(Component from, Component to);
+public static Vector3 Offset(Component from, PhysicsFrame frame, Double3 frameLocal);
+```
+
+The vector from `from` to `to`, taken in double between their frame positions and returned in `from`'s simulation space: `from.transform.position + Offset(from, to)` is where `to` is from `from`'s point of view, and the vector's direction and length are right at any separation, whichever clusters the two are in (`docs/frame-clusters.md` D8). The two may be in different frames of one scope (a crew member in a ship on a planet and something on the ground): each frame's pose is its carrier's as this process has it. Use it wherever game code would subtract two `transform.position`s. Allocates nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `from` | What the vector starts at: an entity or any component on something. |
+| `to` | What it ends at. |
+
+### Distance [#distance]
+
+```csharp
+public static double Distance(Component a, Component b);
+public static double Distance(Component a, PhysicsFrame frame, Double3 frameLocal);
+```
+
+The distance between `a` and `b`, in metres, taken in double between their frame positions (see [`Offset`](#offset)): right at any separation and across clusters and frames. Allocates nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `a` | One thing: an entity or any component on something. |
+| `b` | The other. |
+
+## Nested types
+
+### NearScope [#nearscope]
+
+```csharp
+public struct NearScope : IDisposable
+```
+
+What [`Near`](#near) and [`Near`](#near) return: while it is open, the cluster it names is [`Current`](#current), as inside that entity's callback. Disposing it puts the previous current cluster back; a second `Dispose` does nothing. Use it in a `using` statement. A default (empty) scope changes nothing.
+
+#### Methods
+
+##### Dispose [#dispose]
+
+```csharp
+public void Dispose();
+```
+
+Put back the current cluster this scope replaced. Does nothing the second time, or for an empty scope.

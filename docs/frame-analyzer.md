@@ -64,7 +64,7 @@ Or set the severity in a ruleset (`<Rule Id="NEB0004" Action="None" />`). Use `w
 
 **Message.** Outside an entity's callback this answers for the frame's primary cluster. Use PhysicsSceneAt(position) or ClusterOf(component), or wrap the code in PhysicsFrames.Near(...).
 
-Note: `PhysicsFrames.Near` is the API planned in `docs/frame-clusters.md` D7. Until it exists in the package, the only ways to silence this warning are the pragma or the severity setting.
+`PhysicsFrames.Near(component)` and `PhysicsFrames.Near(frame, frameLocal)` (`docs/frame-clusters.md` 8d) make a cluster current for the scope, so the frame-wide members answer for it; that is why a read inside one is not reported. The rule matches the call by its containing type and method name, so keep it in the `using` statement or declaration itself.
 
 ## NEB0005: positions of two objects (info, off by default)
 

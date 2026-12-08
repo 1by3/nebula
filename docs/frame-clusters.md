@@ -211,7 +211,8 @@ using (PhysicsFrames.Near(entity))            // or Near(frame, Double3 frameLoc
 
 Outside any callback and any `Near`, a frame with several clusters answers by position where the call has one (D12)
 and otherwise for its cluster with the most authoritative entities, which in the Editor and development builds logs
-one warning per call site saying the call is ambiguous. With one cluster there is nothing to warn about.
+one warning per call site saying the call is ambiguous (`Root`, `Scene`, `PhysicsScene`, `Origin` and
+`Container.ContentRoot`, 8d). With one cluster there is nothing to warn about.
 
 **D12 Each cluster has its own region of simulation space.** Added after M2, from the audit of the first game with a
 planet-sized frame: about fifty of its services run outside an entity's callback, and about twenty-five of its loops
@@ -251,20 +252,31 @@ The price is precision. A cluster's float step is that of where its claim sits, 
   composed from local poses. Exact at any distance.
 - `PhysicsFrame.LocalToSimulation(Double3)` / `SimulationToLocal(Vector3) -> Double3`: the precise forms. The
   `Vector3` forms stay and round at the frame's size, as they do today (1.6 cm at 205 km).
-- `PhysicsFrames.Offset(a, b)` and `Distance(a, b)` for two transforms anywhere in one scope: the difference taken
-  in double, returned as a `Vector3` in `a`'s simulation space. This is what "how far is that player" should call.
+- `PhysicsFrames.Offset(a, b)` and `Distance(a, b)` for two components anywhere in one scope: the difference taken
+  in double, returned as a `Vector3` in `a`'s simulation space (`Distance` as a `double`), and to a frame-local point
+  (8d). This is what "how far is that player" should call.
 - `PhysicsFrame.ClusterOf(Component)`, `ClusterAt(Double3)`, `Clusters`, and on a cluster `Root`, `Scene`,
   `PhysicsScene`, `Origin`, `Members`.
 - `PhysicsFrame.Attach(Transform, Double3 frameLocal)`: put game content in the frame at a frame-local point. It
   becomes a member of the right cluster and moves with it. This replaces parenting under `frame.Root` at a
   frame-local `localPosition`, which is only right for a small frame.
 
-**D9 A lint ships with the package.** A Roslyn analyzer (asset label `RoslynAnalyzer`) flags, in code that can run on
-a worker: a `Transform.position` or `Rigidbody.position` of one object subtracted from or compared with another's
-(use `PhysicsFrames.Offset`); a stored `PhysicsScene` field (read `Identity.PhysicsScene`, or implement
-`OnPhysicsSceneChanged`); a child parented under `frame.Root` (use `Attach`); and a read of a container's
-`transform.localPosition` as a frame position (use `LocalOf`). Warnings, with a suppression comment, on by default
-for projects that have a frame larger than `ClusterReach`.
+**D9 A lint ships with the package.** A Roslyn analyzer (`Runtime/Analyzers/Nebula.Analyzers.dll`, asset label
+`RoslynAnalyzer`; rules in `docs/frame-analyzer.md`) applies to every assembly that references `Nebula.Runtime` except
+Nebula's own, in projects that have a `PhysicsFrame`. As built (8d), five rules:
+
+- NEB0001, a stored `PhysicsScene` (field, auto-property or collection) in a type without `OnPhysicsSceneChanged`;
+- NEB0002, content parented under `frame.Root` (use `Attach` or `ContentRootAt`);
+- NEB0003, arithmetic with `frame.Origin` (use `LocalToSimulation` and `SimulationToLocalPrecise`);
+- NEB0004, `frame.Root`, `Scene`, `PhysicsScene` or `Origin` read outside a `NetworkBehaviour` and outside a
+  `PhysicsFrames.Near` scope (D7's ambiguity, found at compile time);
+- NEB0005, off by default: two objects' positions subtracted or measured (use `Offset` or `Distance`).
+
+NEB0001 to NEB0004 are warnings. The rule on two objects' positions, first planned as a warning, is off by default
+because D12 made the common case safe: members of different clusters are at least `ClusterReach` apart in simulation
+space, so a near-test on raw positions never reads two far things as near; what stays wrong is the direction or exact
+distance to something far, which a game turns the rule on for. The planned rule on a container's
+`transform.localPosition` read as a frame position is not among the five; the guide points to `LocalOf` instead.
 
 **What a game must change** (measured against the one game that has a planet-sized frame):
 
@@ -543,6 +555,42 @@ a tick, against M2's 0.23 ms, since a frame of several clusters no longer follow
   that computed `frameLocal - frame.Origin` by hand uses `LocalToSimulation`.
 - Precision: a cluster's float step is that of its claim, about 1 mm at 10 to 16 km, 2 mm to 32 km. A test that
   checked a position to 0.01 mm near the frame's centre sees a few hundredths of a millimetre.
+
+## 8d. As built (M3, NEB-507)
+
+- **`PhysicsFrames.Near(Component)` and `Near(PhysicsFrame, Double3)`** return a public `PhysicsFrames.NearScope`, a
+  struct that sets `Current` and puts the previous one back on `Dispose` (a second `Dispose` does nothing); scopes nest
+  and allocate nothing. The worker's own callback scope is the same type. `Near(component)` names the cluster the thing
+  is simulated in (`ClusterOf`, through its outermost carrier in the frame), found from its entity, else its container,
+  else the cluster root it hangs under. **For something in no frame, and on a client, the scope does nothing** rather
+  than throwing: a manager that wraps every entity it visits need not test which are in frames, and a client has one
+  cluster. `Near(frame, point)` names the owner of the point by `LocalToSimulation`'s rule, reserving a place for a
+  point near no cluster.
+- **`PhysicsFrames.Offset(Component, Component)`, `Offset(Component, PhysicsFrame, Double3)`, `Distance(...)`** (D8):
+  each side's pose in its own space's frame-local coordinates (`PoseInSpace`, composed in double from the local poses
+  under its cluster root), the target carried into the first side's space with `ConvertLocal`, the difference turned
+  into the first side's simulation space by its cluster root's rotation (the identity on a worker). So they work across
+  frames of one scope as well as across clusters, and across scopes not at all. `Distance` returns `double`.
+- **The ambiguity warning** (D7): `PhysicsFrame.Root`, `Scene`, `PhysicsScene`, `Origin` and `Container.ContentRoot`
+  read with several clusters and no current one log a warning once per call site, naming `PhysicsSceneAt`,
+  `SimulationToLocalPrecise`, `ClusterOf` and `PhysicsFrames.Near`. The check is a `[Conditional("UNITY_EDITOR"),
+  Conditional("DEVELOPMENT_BUILD")]` call after the one-cluster and current-cluster tests, so a release build and a
+  frame of one cluster pay nothing. The call site is the first stack frame outside Nebula, found by a stack walk
+  throttled to one per 0.5 s and 64 sites, shared with D12's nearest-claim warning; a read made by Nebula alone is not
+  warned. Before M3 nothing warned. Nebula's own code reads the internal `Cluster` and `ContentRootNow`, so only game
+  code is reported (51 internal reads moved).
+- **The analyzer** (D9) built separately, five rules; checked in a Unity batch compile with a throwaway assembly
+  outside the `Nebula*` names, which reported NEB0001 and NEB0003 and nothing else.
+
+Measured (`ConformanceFrameNearTests`, scenario 84): crates in two clusters 100 km apart, `Distance` 0.0000 mm from the
+exact value and `Offset`'s direction 0 rad off (their raw positions' difference is 94 km off, D12); within one cluster
+`Offset` equals the raw difference (0.000 mm); to something outside the frame 55 km away, 0.000 mm. 1,000 calls each of
+`Offset`, `Distance` and `Near` allocate 0 bytes; `Offset` costs about 1.6 µs in the Editor. `Near(entity)` from outside
+a callback makes `Root`, `Scene`, `PhysicsScene`, `LocalToSimulation` and `SimulationToLocal` answer for the entity's
+cluster, nested and restored; `Near(frame, p)` 30 km from any cluster reserves a place, and something put there under
+its `Root` stands 0.000 mm from `p`. The warning fires once for a call site read five times, once more for each other
+site, not inside `Near`, not for reads by position or Nebula's own reads during ticks and passes, and not with one
+cluster.
 
 ## 9. Unity facts (from the spike)
 

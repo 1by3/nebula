@@ -294,6 +294,15 @@ apart on one very large planet no longer costs precision: the worker simulates e
 a cluster of its own, with its own physics scene and floating origin (`docs/frame-clusters.md`, M2, NEB-505), so how
 far apart one worker's players are never forces worker count.
 
+The contract for game code inside such a frame (container-tree D11, `docs/frame-clusters.md` §4 and 8d): **`NetworkTick`
+runs in the simulation space of the entity's cluster.** A simulation-space position is a float in one cluster's space;
+each cluster takes its own region of that space (D12), so members of different clusters are at least the cluster reach
+apart and a position names the cluster it is in. Inside an entity's callbacks everything converts through its cluster;
+outside them, through the cluster a position names, or the one `PhysicsFrames.Near` makes current. A distance or
+direction between two things that may be in different clusters is `PhysicsFrames.Offset` or `Distance`, taken in double
+from frame positions. Nothing on the wire, in persistence or in the gateway's records changed: those are container-local
+or absolute, never simulation space.
+
 ## 8. Known gaps, for later
 
 - **Telemetry poses of scoped entities.** `WorkerTelemetry` reports pawn and carrier positions through
