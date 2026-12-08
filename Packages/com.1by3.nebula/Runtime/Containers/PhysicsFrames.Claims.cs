@@ -700,6 +700,14 @@ namespace Nebula
                 {
                     var lo = c.ClaimLo + new Vector3Int((c.ClaimSize.x - size.x) / 2, (c.ClaimSize.y - size.y) / 2, (c.ClaimSize.z - size.z) / 2);
                     if (level) lo.y = nLo.y;
+                    // Where the members are, with no move at all, when that room is free and it is not more than one claim
+                    // unit further from Unity's origin than the claim it had or the place inside it: a refit does not move
+                    // members that still fit from where they are (NEB-515).
+                    if (Free(frame, nLo, need, c) && FarCorner(nLo, need) <= Math.Max(FarCorner(c.ClaimLo, c.ClaimSize), FarCorner(lo, size)) + 1.0)
+                    {
+                        SetClaim(frame, c, nLo, need);
+                        return;
+                    }
                     if (Free(frame, lo, size, c))
                     {
                         Place(frame, c, lo, size, cLo);
@@ -737,6 +745,15 @@ namespace Nebula
             // A new place, the free one nearest Unity's origin.
             DropClaim(frame, c);
             Place(frame, c, NearestFree(frame, size, level ? nLo.y : (int?)null, c), size, cLo);
+        }
+
+        /// <summary>The distance from Unity's origin to a lattice box's farthest corner, in lattice cells.</summary>
+        private static double FarCorner(Vector3Int lo, Vector3Int size)
+        {
+            double x = Math.Max(Math.Abs(lo.x), Math.Abs(lo.x + size.x));
+            double y = Math.Max(Math.Abs(lo.y), Math.Abs(lo.y + size.y));
+            double z = Math.Max(Math.Abs(lo.z), Math.Abs(lo.z + size.z));
+            return Math.Sqrt(x * x + y * y + z * z);
         }
 
         /// <summary>The distance from Unity's origin to the centre of a lattice box, in lattice cells.</summary>

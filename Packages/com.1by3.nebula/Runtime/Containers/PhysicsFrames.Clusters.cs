@@ -654,14 +654,61 @@ namespace Nebula
             using (Enter((FrameCluster)null)) Origins(frame);
         }
 
-        /// <summary>Give back the clusters after the first that hold nothing (D13); how many clusters are left.</summary>
+        /// <summary>
+        /// Give back the clusters after the first that hold nothing (D13); an empty first cluster takes over another's
+        /// members, origin and claim instead (NEB-515); how many clusters are left.
+        /// </summary>
         private static int ReleaseEmpty(PhysicsFrame frame)
         {
             var clusters = frame.Clusters;
             for (int c = clusters.Count - 1; c > 0; c--)
                 if ((clusters[c].Root == null || clusters[c].Root.childCount == 0) && clusters[c].Pending == 0) ReleaseCluster(clusters[c]);
+            if (clusters.Count > 1 && Empty(clusters[0])) TakeOverFirst(frame);
             return clusters.Count;
         }
+
+        private static bool Empty(FrameCluster c) => c.Root != null && c.Root.childCount == 0 && c.Pending == 0;
+
+        /// <summary>
+        /// The frame's first cluster (which carries its pivot and content, and is never released) is empty while others
+        /// hold members: it takes the origin and claim of the one with the most collider GameObjects (D11) and its
+        /// members, at the same simulation pose, and that one is released. Nothing simulated moves.
+        /// </summary>
+        private static void TakeOverFirst(PhysicsFrame frame)
+        {
+            var first = frame.Clusters[0];
+            FrameCluster from = null;
+            long best = -1;
+            for (int i = 1; i < frame.Clusters.Count; i++)
+            {
+                var c = frame.Clusters[i];
+                if (c.Root == null || c.Pending != 0) continue;
+                long w = CollidersOf(c);
+                if (w > best) { best = w; from = c; }
+            }
+            if (from == null) return;
+            first.Origin = from.Origin;
+            first.MemberOrigin = from.MemberOrigin;
+            if (from.HasClaim)
+            {
+                var lo = from.ClaimLo;
+                var size = from.ClaimSize;
+                DropClaim(frame, from);
+                SetClaim(frame, first, lo, size);
+            }
+            else DropClaim(frame, first);
+            var members = new List<Transform>(from.Members);
+            if (members.Count > 0) MoveToCluster(frame, members, first);
+            if (from.Root == null || from.Root.childCount == 0) ReleaseCluster(from);
+            frame._primary = null;
+            frame.CellOwnersDirty = true;
+            first.CellsDirty = true;
+            first.InfosDirty = true;
+            TookOverFirst++;
+        }
+
+        /// <summary>How many times an empty first cluster took over another (NEB-515).</summary>
+        internal static long TookOverFirst;
 
         /// <summary>Run the pass over one frame now (tests; the worker goes through <see cref="ClusterPass"/>).</summary>
         internal static void PassOver(PhysicsFrame frame)
@@ -813,7 +860,9 @@ namespace Nebula
             {
                 var cluster = clusters[c];
                 if (cluster.Root == null || cluster.Root.childCount == 0) continue;
-                Bounds(cluster, out var min, out var max);
+                // Nothing simulated in it (no authoritative entity, no entity standing in the frame): the origin stays
+                // where it is; loaded containers alone never pull it (NEB-515).
+                if (!Bounds(cluster, out var min, out var max)) continue;
                 var centre = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
                 frame.LargestExtent = Math.Max(frame.LargestExtent, Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)));
                 // Several clusters: each stays in its claim (D12), laid out by the pass, not following its members.
@@ -986,9 +1035,11 @@ namespace Nebula
         /// <summary>
         /// The box the cluster's origin centres on: about what this worker simulates in it (the authoritative entities
         /// among its members and in its member containers) when there is any, as the frame's origin followed before
-        /// clusters (a member container may be kilometres across, an octant of a planet); else about its members.
+        /// clusters (a member container may be kilometres across, an octant of a planet); else about the entities
+        /// standing directly in the frame. False when there is neither: loaded containers alone (chunks left behind after a
+        /// merge, say) do not move the origin (NEB-515).
         /// </summary>
-        private static void Bounds(FrameCluster c, out Double3 min, out Double3 max)
+        private static bool Bounds(FrameCluster c, out Double3 min, out Double3 max)
         {
             min = new Double3(double.MaxValue, double.MaxValue, double.MaxValue);
             max = new Double3(double.MinValue, double.MinValue, double.MinValue);
@@ -1013,14 +1064,11 @@ namespace Nebula
                     }
                 }
             }
-            if (simulated) return;
-            // Nothing simulated here: about the members, where the last pass read them (they move with nothing driving them).
+            if (simulated) return true;
+            // Nothing simulated here: about the entities among the members, where the last pass read them.
             for (int i = 0; i < infos.Count; i++)
-            {
-                var p = infos[i].Position;
-                min = new Double3(Math.Min(min.X, p.X), Math.Min(min.Y, p.Y), Math.Min(min.Z, p.Z));
-                max = new Double3(Math.Max(max.X, p.X), Math.Max(max.Y, p.Y), Math.Max(max.Z, p.Z));
-            }
+                if (infos[i].T != null && infos[i].Id != null) Grow(ref min, ref max, ref simulated, infos[i].Position);
+            return simulated;
         }
 
         private static void Grow(ref Double3 min, ref Double3 max, ref bool any, Double3 p)
