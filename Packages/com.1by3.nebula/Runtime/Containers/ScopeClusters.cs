@@ -243,6 +243,8 @@ namespace Nebula
 
         private sealed class FrameCells : ScopeFrame.IClusterCells
         {
+            public void Forget(ulong instanceId) => ScopeClusters.Forget(instanceId);
+
             public bool TryCell(ScopeFrame frame, out Vector3Int cell)
             {
                 cell = default;
@@ -456,7 +458,8 @@ namespace Nebula
         {
             if (!ScopeFrames.HasFrame(instanceId)) return false;
             var frame = ScopeFrames.Of(instanceId);
-            return frame != null && !frame.IsPinned && !frame.IsFollowing && !frame.IsPublic;
+            // A pinned instance frame too (D28): its parts near the pin stay about the pin while they are the largest group.
+            return frame != null && !frame.IsFollowing && !frame.IsPublic;
         }
 
         private struct MemberInfo
@@ -996,7 +999,15 @@ namespace Nebula
         /// <summary>The scope's last runtime container on this worker went: forget its clusters, keeping the primary's origin.</summary>
         internal static void Forget(ulong instanceId)
         {
-            if (Spaces.TryGetValue(instanceId, out var space)) Collapse(space);
+            if (!Spaces.TryGetValue(instanceId, out var space)) return;
+            // Members still here (a pinned instance frame giving way to a grid's, D28) go back to the primary's origin
+            // first, so every container of the scope stands about the one cell the frame keeps.
+            Moves.Clear();
+            foreach (var pair in space.ByMember)
+                if (pair.Key != null && pair.Value != space.Primary && !pair.Value.Released)
+                    Moves.Add(new Move { Box = pair.Key, To = space.Primary, From = pair.Value.Cell });
+            if (Moves.Count > 0) Apply(space, new List<Move>(Moves));
+            Collapse(space);
         }
 
         /// <summary>A scope whose members all left this worker: forget its clusters, keeping the primary's origin.</summary>
@@ -1043,6 +1054,14 @@ namespace Nebula
                     {
                         var before = box.transform.position;
                         box.transform.position = AboutCell(space, coord, m.To.Cell);
+                        delta = box.transform.position - before;
+                    }
+                    else if (box.HasPlacedCenter && box.FixedParent == null)
+                    {
+                        // An instance's part (or any root placed from its row): from its absolute centre in double, so one
+                        // first placed about a far origin, where a float is metres apart, lands exactly (D28).
+                        var before = box.transform.position;
+                        box.transform.position = (box.PlacedCenter + m.To.OriginOffset).ToVector3();
                         delta = box.transform.position - before;
                     }
                     else box.transform.position += delta;

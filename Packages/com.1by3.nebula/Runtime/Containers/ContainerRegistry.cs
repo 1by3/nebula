@@ -636,8 +636,14 @@ namespace Nebula
                 if (instance != null && instance.InstanceId != 0 && !ScopeFrames.HasFrame(instance.InstanceId) && !ScopeFrames.IsShared(instance.InstanceId))
                     ScopeFrames.Pin(instance.ScopeKey, instance.InstanceId, placement.Center.X, placement.Center.Y, placement.Center.Z);
                 var root = RegisterRuntime(id, new Bounds(ToFrame(placement.Center, instance?.InstanceId ?? 0UL), placement.Size), instance, placement, fromPlacement: true);
-                // In a scope simulated in clusters, it stands in the cluster ToFrame placed it about (docs/frame-clusters.md D25).
-                if (root != null) ScopeClusters.Registered(root, placement.Center);
+                if (root != null)
+                {
+                    // Kept in double: a scope cluster stands it about another origin from it, exactly (docs/frame-clusters.md D28).
+                    root.PlacedCenter = placement.Center;
+                    root.HasPlacedCenter = true;
+                    // In a scope simulated in clusters, it stands in the cluster ToFrame placed it about (D25).
+                    ScopeClusters.Registered(root, placement.Center);
+                }
                 return root;
             }
             var parent = FindById(placement.ParentId);

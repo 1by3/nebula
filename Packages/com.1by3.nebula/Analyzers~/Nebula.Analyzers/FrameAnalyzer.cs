@@ -9,8 +9,9 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Nebula.Analyzers
 {
     /// <summary>
-    /// Warns game code about the patterns that break when a physics frame is simulated as several clusters
-    /// (docs/frame-clusters.md, D9). Does nothing in a Nebula assembly or when Nebula.PhysicsFrame is not referenced.
+    /// Warns game code about the patterns that break when a physics frame, or a scope's space, is simulated as several
+    /// clusters (docs/frame-clusters.md, D9, D26). Does nothing in a Nebula assembly or when neither Nebula.PhysicsFrame nor
+    /// Nebula.World.ScopeFrame is referenced.
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class FrameAnalyzer : DiagnosticAnalyzer
@@ -45,8 +46,12 @@ namespace Nebula.Analyzers
             "This cast has no maximum distance, so in a frame whose clusters share one physics scene it can reach another cluster's colliders. Bound it by the query's own length, or clamp it with PhysicsFrame.ClaimExit(origin, direction).",
             DiagnosticSeverity.Warning, true);
 
+        public static readonly DiagnosticDescriptor ScopeOriginOutsideCallback = new DiagnosticDescriptor("NEB0007", "Scope frame origin read outside an entity's callback",
+            "On a worker that simulates this scope's space in clusters, ScopeFrame.{0} outside an entity's callback answers for the scope's primary cluster, which may not be where this code works. Convert by position with ContainerRegistry.ToFrame(absolute, instanceId) and ContainerRegistry.ToAbsolutePrecise(position, instanceId), or wrap the code in PhysicsFrames.Near(entity).",
+            Category, DiagnosticSeverity.Warning, true, helpLinkUri: "https://nebula.1by3.co/docs/guides/scopes");
+
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-            ImmutableArray.Create(StoredPhysicsScene, ParentedUnderFrameRoot, FrameOriginArithmetic, FrameMemberOutsideCallback, PositionsOfTwoObjects, UnboundedCast);
+            ImmutableArray.Create(StoredPhysicsScene, ParentedUnderFrameRoot, FrameOriginArithmetic, FrameMemberOutsideCallback, PositionsOfTwoObjects, UnboundedCast, ScopeOriginOutsideCallback);
 
         public override void Initialize(AnalysisContext context)
         {
@@ -58,9 +63,9 @@ namespace Nebula.Analyzers
         private sealed class Known
         {
             public INamedTypeSymbol PhysicsFrame, PhysicsFrames, NetworkBehaviour, PhysicsScene, Physics, Transform, Rigidbody, UnityObject, Vector3;
-            public INamedTypeSymbol List, Dictionary;
+            public INamedTypeSymbol List, Dictionary, ScopeFrame;
             public IPropertySymbol FrameRoot, FrameOrigin, TransformParent, TransformPosition, RigidbodyPosition;
-            public ImmutableHashSet<IPropertySymbol> FrameMembers;
+            public ImmutableHashSet<IPropertySymbol> FrameMembers, ScopeOrigins;
         }
 
         private static void Start(CompilationStartAnalysisContext start)
@@ -82,8 +87,9 @@ namespace Nebula.Analyzers
                 Vector3 = compilation.GetTypeByMetadataName("UnityEngine.Vector3"),
                 List = compilation.GetTypeByMetadataName("System.Collections.Generic.List`1"),
                 Dictionary = compilation.GetTypeByMetadataName("System.Collections.Generic.Dictionary`2"),
+                ScopeFrame = compilation.GetTypeByMetadataName("Nebula.World.ScopeFrame"),
             };
-            if (k.PhysicsFrame == null) return;
+            if (k.PhysicsFrame == null && k.ScopeFrame == null) return;
 
             k.FrameRoot = Prop(k.PhysicsFrame, "Root");
             k.FrameOrigin = Prop(k.PhysicsFrame, "Origin");
@@ -97,6 +103,13 @@ namespace Nebula.Analyzers
                 if (p != null) members.Add(p);
             }
             k.FrameMembers = members.ToImmutable();
+            var origins = ImmutableHashSet.CreateBuilder<IPropertySymbol>(SymbolEqualityComparer.Default);
+            foreach (var n in new[] { "Cell", "OriginOffset" })
+            {
+                var p = Prop(k.ScopeFrame, n);
+                if (p != null) origins.Add(p);
+            }
+            k.ScopeOrigins = origins.ToImmutable();
 
             if (k.PhysicsScene != null)
                 start.RegisterSymbolAction(c => CheckStored(c, k), SymbolKind.Field, SymbolKind.Property);
@@ -190,6 +203,12 @@ namespace Nebula.Analyzers
         private static void CheckInvocation(OperationAnalysisContext c, Known k)
         {
             var inv = (IInvocationOperation)c.Operation;
+            if (k.ScopeFrame != null && inv.TargetMethod.Name == "OriginOffsetPrecise" && SymbolEqualityComparer.Default.Equals(inv.TargetMethod.ContainingType, k.ScopeFrame))
+            {
+                if (!InACallbackOrNear(c, inv.Syntax, inv.SemanticModel, k))
+                    c.ReportDiagnostic(Diagnostic.Create(ScopeOriginOutsideCallback, inv.Syntax.GetLocation(), "OriginOffsetPrecise"));
+                return;
+            }
             if (IsCast(inv, k))
             {
                 CheckCast(c, inv);
@@ -316,6 +335,13 @@ namespace Nebula.Analyzers
         private static void CheckMemberRead(OperationAnalysisContext c, Known k)
         {
             var r = (IPropertyReferenceOperation)c.Operation;
+            if (k.ScopeOrigins.Contains(r.Property.OriginalDefinition))
+            {
+                // NEB0007: a scope frame's origin, which answers for one cluster of the scope's space.
+                if (!InACallbackOrNear(c, r.Syntax, r.SemanticModel, k))
+                    c.ReportDiagnostic(Diagnostic.Create(ScopeOriginOutsideCallback, r.Syntax.GetLocation(), r.Property.Name));
+                return;
+            }
             if (!k.FrameMembers.Contains(r.Property.OriginalDefinition)) return;
             // A write (the setters are internal) is not a read.
             if (r.Parent is IAssignmentOperation asg && asg.Target == r) return;
@@ -325,6 +351,14 @@ namespace Nebula.Analyzers
             if (CoveredByOtherRule(r, k)) return;
             if (InsideNear(r.Syntax, r.SemanticModel, k, c.CancellationToken)) return;
             c.ReportDiagnostic(Diagnostic.Create(FrameMemberOutsideCallback, r.Syntax.GetLocation()));
+        }
+
+        /// <summary>In a member of a <c>NetworkBehaviour</c> (its callbacks), or inside <c>using (PhysicsFrames.Near(...))</c>.</summary>
+        private static bool InACallbackOrNear(OperationAnalysisContext c, SyntaxNode node, SemanticModel model, Known k)
+        {
+            var type = c.ContainingSymbol?.ContainingType;
+            if (type != null && k.NetworkBehaviour != null && DerivesFrom(type, k.NetworkBehaviour)) return true;
+            return InsideNear(node, model, k, c.CancellationToken);
         }
 
         private static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)

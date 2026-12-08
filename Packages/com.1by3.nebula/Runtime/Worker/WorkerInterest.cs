@@ -212,7 +212,11 @@ namespace Nebula
             }
             var frame = Nebula.World.ScopeFrames.Of(e.InstanceId);
             if (frame.IsPublic) { ToAbsolute(position, out x, out y, out z); return; }
-            ToAbsolute(frame.Cell, frame.CellSize, position, out x, out y, out z);
+            // Through the origin of the scope cluster the entity stands in when its scope has several (frame-clusters.md D26):
+            // the frame's cell answers for the current cluster, which Enter makes the entity's.
+            Vector3Int cell;
+            using (PhysicsFrames.Enter(e)) cell = frame.Cell;
+            ToAbsolute(cell, frame.CellSize, position, out x, out y, out z);
         }
 
         /// <summary>

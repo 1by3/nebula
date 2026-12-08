@@ -248,6 +248,14 @@ namespace Nebula
         public bool IsRuntime { get; internal set; }
         /// <summary>Runtime containers: the 64-bit id the game registered this container under. 0 otherwise.</summary>
         public ulong RuntimeId { get; internal set; }
+
+        /// <summary>
+        /// A root runtime container registered from its placement: the absolute centre its lease row carries, in double,
+        /// so a scope cluster can stand it about another origin exactly (<c>docs/frame-clusters.md</c> D28). Unset otherwise.
+        /// </summary>
+        internal bool HasPlacedCenter;
+        internal Double3 PlacedCenter;
+
         /// <summary>
         /// Private simulation scope, or zero for the public world. Carried containers follow their carrier, through
         /// every carrier above it. A carrier chain that loops back on itself has no scope and reads as zero.

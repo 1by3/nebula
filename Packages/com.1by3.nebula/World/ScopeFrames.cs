@@ -54,6 +54,12 @@ namespace Nebula.World
         /// Whether this is an instance scope's frame (<c>docs/scope-frames.md</c> D11): an origin cell chosen once, near
         /// the instance's origin, when the instance's first container turned up here, and never shifted. A scoped grid
         /// that later names the same scope replaces it (<see cref="ScopeFrames.Ensure"/>).
+        /// <para>
+        /// On a worker whose part of the instance is far apart, the instance's space is simulated in clusters as a scoped
+        /// grid's is (<c>docs/frame-clusters.md</c> D21, D28): its parts near the pin stand about the pin, and a part far
+        /// from it about an origin of its own. When every part is one group again the frame takes that group's cell, as
+        /// a scoped grid's does; the frame is still never shifted (nothing moves when it does).
+        /// </para>
         /// </summary>
         public bool IsPinned { get; private set; }
 
@@ -74,8 +80,8 @@ namespace Nebula.World
         /// On a worker whose part of this scope is simulated in several clusters (<c>docs/frame-clusters.md</c> D21), each
         /// cluster has an origin cell of its own: inside an entity's callback this is the cell of the cluster the entity
         /// is in; anywhere else it is the primary cluster's, and the read is warned once per call site, as reading a
-        /// frame-wide member of a physics frame is (D7). Convert a position by position instead
-        /// (<c>ContainerRegistry.ToFrame</c>, <c>ContainerRegistry.ToAbsolutePrecise</c>).
+        /// frame-wide member of a physics frame is (D7), and the analyzer's NEB0007 reports it in game code. Convert a
+        /// position by position instead (<c>ContainerRegistry.ToFrame</c>, <c>ContainerRegistry.ToAbsolutePrecise</c>).
         /// </para>
         /// </summary>
         public Vector3Int Cell
@@ -83,7 +89,7 @@ namespace Nebula.World
             get
             {
                 if (IsPublic) return WorldOrigin.Cell;
-                if (_follow == null) return Clusters != null && !IsPinned && Clusters.TryCell(this, out var cell) ? cell : _cell;
+                if (_follow == null) return Clusters != null && Clusters.TryCell(this, out var cell) ? cell : _cell;
                 var offset = _follow();
                 return new Vector3Int(
                     Mathf.FloorToInt(-offset.x / _cellSize.x),
@@ -109,6 +115,9 @@ namespace Nebula.World
         {
             /// <summary>The origin cell <paramref name="frame"/>'s members answer for right now, when its scope has several clusters; false otherwise.</summary>
             bool TryCell(ScopeFrame frame, out Vector3Int cell);
+
+            /// <summary>The frame of <paramref name="instanceId"/> is being replaced or forgotten: drop its clusters, keeping the primary's origin.</summary>
+            void Forget(ulong instanceId);
         }
 
         /// <summary>
@@ -160,7 +169,7 @@ namespace Nebula.World
 
         /// <summary>
         /// Where absolute (0,0,0) sits in this scope's frame: what turns an absolute box into a frame box. For a
-        /// following frame, where the host's (0,0,0) sits in simulation space.
+        /// following frame, where the host's (0,0,0) sits in simulation space. Of one cluster, as <see cref="Cell"/> is.
         /// </summary>
         public Vector3 OriginOffset => _follow != null ? _follow() : new Vector3(
             (float)(-(long)Cell.x * (double)CellSize.x),
@@ -169,7 +178,7 @@ namespace Nebula.World
 
         /// <summary>
         /// <see cref="OriginOffset"/> in double, per axis: what an absolute position kept in double is shifted by before
-        /// it is narrowed to float, so a placement far from the origin keeps its precision.
+        /// it is narrowed to float, so a placement far from the origin keeps its precision. Of one cluster, as <see cref="Cell"/> is.
         /// </summary>
         public void OriginOffsetPrecise(out double x, out double y, out double z)
         {
@@ -339,7 +348,12 @@ namespace Nebula.World
             if (instanceId == 0 || string.IsNullOrEmpty(scopeKey)) return Public;
             // An instance frame pinned before this process knew the scope has a grid gives way to the grid's own
             // (docs/scope-frames.md D11); the activation's zero-delta shift re-places the containers (D5).
-            if (ByInstance.TryGetValue(instanceId, out var pinned) && pinned.IsPinned) Unpin(instanceId);
+            if (ByInstance.TryGetValue(instanceId, out var pinned) && pinned.IsPinned)
+            {
+                // Its clusters stood about the pinned frame's cells; the activation's shift re-places every container about the grid's.
+                ScopeFrame.Clusters?.Forget(instanceId);
+                Unpin(instanceId);
+            }
             SharedWith.Remove(instanceId);
             if (ByInstance.TryGetValue(instanceId, out var frame))
             {
