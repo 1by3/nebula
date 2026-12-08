@@ -653,6 +653,37 @@ destination cluster's scene before that tick's physics step, 0.000 mm from where
 in float 50 km out, is 0.98 mm from the target); one moved 10 m is untouched; one flying 300 m/s for 12 km from 200 m
 inside its claim's edge steps within 0.06 mm of 300 m/s every tick, its cluster's origin and claim following it.
 
+## Where a cluster's origin sits (NEB-515)
+
+The game's third verification round (a pawn standing in town, nudged by its rest probe at a float step that grew with
+its distance from Unity's origin) found three ways a cluster's origin moved away from what it simulates. Fixed, and
+pinned by scenario 89 (`ConformanceFrameOriginKeepTests`, both scene modes):
+
+- **A claim refit keeps the origin of members that did not move.** When a cluster's cells change but the box they
+  need where they are now is free, `FitClaim` takes that box as the claim, with no origin shift, as long as it is no
+  more than one claim unit further from Unity's origin than the old claim or the place inside it that the refit would
+  otherwise choose. Only past that are the members moved (as before: inside the old claim, else a new place). Before,
+  a claim that shrank on one side and grew on the other was laid out again from its cell corner, an origin shift of
+  kilometres for a town nobody moved. In the scenario the claim went from (-2, -2, -2)+(4, 3, 3) to (-3, -2, -2)+(4, 3,
+  3) with no origin shift and the standing crate still to 0.000 mm in simulation space.
+- **With one cluster, loaded containers alone do not pull the origin.** The origin follows the authoritative entities
+  among and in its members (D19, unchanged); with none, the entities standing directly in the frame; with neither, it
+  stays where it is. Before, a cluster with nothing simulated followed the centre of every member's bounds, so chunks
+  left loaded after a merge pulled it. What a one-cluster frame does differs from before only there, when nothing in
+  it is simulated by this worker: then nothing there needs precision, and an origin that stays is safe. When it does
+  shift, it is announced through `OnOriginShifted` as ever. The pull simulated things can still add is bounded: each
+  stands at most half the extent of what the cluster simulates from the origin, and clusters wider than
+  `ClusterExtentWarning` are warned about.
+- **An empty first cluster takes over another.** The first cluster carries the frame's pivot and content, so it is
+  never released. When it holds nothing (no members, nothing pending) and others do, it takes the origin and claim of
+  the one with the most collider GameObjects, and that one's members at the same simulation pose; that one is then
+  released. A frame back to one group is back to one cluster with no claims (and its origin then follows what it
+  simulates, an announced shift). Before, it kept an empty first cluster and claims until a restart.
+
+Scope clusters (M5, §8g) share none of the three faults: a scope cluster keeps its origin while its claim fits about
+it (it is placed again only when the claim no longer fits, or has drifted past `RecentreDistance`), a scope with one
+group has no clusters at all, and an empty primary is handed over to the largest group at the next pass.
+
 ## 8f. D20 and as built (NEB-513): one physics scene for a frame's clusters
 
 D13 to D19 are M5 as option A (a scope's open space as a frame), designed on the parked `feat/frame-clusters-space`
