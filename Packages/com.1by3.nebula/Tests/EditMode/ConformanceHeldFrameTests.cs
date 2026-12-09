@@ -764,5 +764,190 @@ namespace Nebula.Tests
             }
             Assert.IsFalse(ClientScene.IsPosedInScene(byCall), "unmarked");
         }
+
+        // ------------------------------------------------------------------------------------ (f) a ship held in open space
+
+        /// <summary>
+        /// Move the scope's chunks out of the registry's tree to the top of a scene of their own, as
+        /// <see cref="InstanceScenes"/> does for a scope with its own physics scene. Outside play mode a runtime scene cannot
+        /// be created, so a preview scene stands in for it: what matters is that each chunk is a scene root.
+        /// </summary>
+        private UnityEngine.SceneManagement.Scene IntoInstanceScene(params Container[] chunks)
+        {
+            var scene = EditorSceneManager.NewPreviewScene();
+            foreach (var c in chunks)
+            {
+                c.transform.SetParent(null, true);
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(c.gameObject, scene);
+                Assume.That(c.transform.parent, Is.Null, "a root of the scope's scene, as the game has it");
+            }
+            return scene;
+        }
+
+        /// <summary>Back under the registry's tree, and the stand-in scene closed, so tear-down finds what it made.</summary>
+        private static void OutOfInstanceScene(UnityEngine.SceneManagement.Scene scene, params Container[] chunks)
+        {
+            foreach (var c in chunks) if (c != null) c.transform.SetParent(ContainerRegistry.RuntimeRoot, true);
+            EditorSceneManager.ClosePreviewScene(scene);
+        }
+
+        /// <summary>
+        /// (f) A passenger standing aboard a ship in open space: the client holds the ship's frame, and the scope's chunks,
+        /// roots of the scope's own scene as a game with instance scenes has them, are posed about it with everything under
+        /// them. The ship's own body (under its chunk), a beacon floating beside it in the same chunk and the next chunk are
+        /// drawn where double-precision truth puts them about the held frame while the ship flies and turns; nothing is left
+        /// at its scope pose (the fault seen in a game: the hull drawn 1.2 km away, the passenger in open sky).
+        /// </summary>
+        [Test]
+        public void AShipHeldInOpenSpacePosesTheScopesChunksAboutIt()
+        {
+            var shipLocal = new Vector3(1500f, 800f, -2200f);
+            var ship = W1.SpawnServerDriven(_shipPrefab, _home, _homeAt + shipLocal, Quaternion.Euler(0f, 33f, 0f));
+            var shipFrame = ship.Carried.Frame;
+            Assume.That(shipFrame, Is.Not.Null);
+            Assume.That(ship.transform.parent, Is.SameAs(_home.transform), "the ship hangs under its chunk, in open space");
+            var hull = Child(ship.transform, "hull", new Vector3(0f, 3f, -8f));
+            var pawn = SpawnInFrame(_thingPrefab, ship.Carried, new Vector3(0f, 0.5f, 2f), Quaternion.identity);
+            var eye = Child(pawn.transform, "eye", new Vector3(0f, 1.7f, 0f));
+            var beaconLocal = shipLocal + new Vector3(30f, 4f, -45f);
+            var beacon = W1.SpawnServerDriven(_thingPrefab, _home, _homeAt + beaconLocal, Quaternion.identity);
+            var next = Chunk(new Vector3Int(1, 0, 0));
+            var nextScope = Double3.From(next.transform.position);
+            var homeScope = Double3.From(_homeAt);
+            var scene = IntoInstanceScene(_home, next);
+            try
+            {
+                AsClient();
+                PhysicsFrames.RenderAnchor = eye;
+                double worstHull = 0, worstBeacon = 0, worstNext = 0, farthestHull = 0;
+                for (int i = 0; i < 90; i++)
+                {
+                    // The ship flies and turns, written as the client's interpolation writes a replica: under its chunk.
+                    var local = Double3.From(shipLocal) + new Double3(i * 2.5, 0.0, i * -1.5);
+                    var turn = Quaternion.Euler(i * 0.2f, 33f + i * 0.5f, 0f);
+                    ship.transform.SetLocalPositionAndRotation(local.ToVector3(), turn);
+                    PhysicsFrames.PoseForRender();
+                    Assert.AreSame(shipFrame, ClientScene.HeldFrame, $"frame {i}: the client holds the ship's frame ({ClientScene.Reason})");
+                    var shipScope = homeScope + local;
+                    var hullScope = shipScope + PhysicsFrames.Rotate(turn, new Double3(0.0, 3.0, -8.0));
+                    worstHull = Math.Max(worstHull, Length(Double3.From(hull.position) - ClientScene.ScopeToScene(hullScope)));
+                    worstBeacon = Math.Max(worstBeacon, Length(Double3.From(beacon.transform.position) - ClientScene.ScopeToScene(homeScope + Double3.From(beaconLocal))));
+                    worstNext = Math.Max(worstNext, Length(Double3.From(next.transform.position) - ClientScene.ScopeToScene(nextScope)));
+                    farthestHull = Math.Max(farthestHull, Length(Double3.From(hull.position) - Double3.From(eye.position)));
+                }
+                TestContext.WriteLine($"[held] ship in open space: hull {worstHull * 1000:0.000} mm, beacon {worstBeacon * 1000:0.000} mm, next chunk " +
+                    $"{worstNext * 1000:0.000} mm from truth; the hull at most {farthestHull:0.00} m from the eye");
+                Assert.That(farthestHull, Is.LessThan(15.0), "the ship's own body is drawn around the passenger");
+                Assert.That(worstHull, Is.LessThan(1e-3), "the hull where it is, about the held frame");
+                Assert.That(worstBeacon, Is.LessThan(1e-3), "a replica in the same chunk, too");
+                Assert.That(worstNext, Is.LessThan(5e-3), "and the next chunk, 32 km off, to a float there");
+            }
+            finally
+            {
+                PhysicsFrames.RenderAnchor = null;
+                ClientScene.ForceFolded = true;
+                PhysicsFrames.PoseForRender();
+                OutOfInstanceScene(scene, _home, next);
+            }
+        }
+
+        /// <summary>
+        /// What holding a ship in open space costs each frame: 27 posed roots (two chunks at the top of the scope's scene and
+        /// 25 <see cref="ScopeAnchored"/> roots standing in for more; Nebula writes each the same way), each with a town's
+        /// deep hierarchy as <see cref="FrameDrawCostTests"/> builds it (six buildings of ten parts of ten pieces, 667
+        /// transforms, a renderer on every fourth piece). The pose's time and the roots written each frame, with the ship
+        /// still, flying straight and turning; what the written roots then cost Unity to sync and draw is the dirtied
+        /// transform count (<see cref="FrameDrawCostTests"/> prices it). Measures only; output tagged <c>[held-ship-cost]</c>.
+        /// </summary>
+        [Test]
+        [Category("Measure")]
+        [Explicit("A measure: run on its own")]
+        public void AShipHeldInOpenSpaceCostsPerFrame()
+        {
+            var shipLocal = new Vector3(1500f, 800f, -2200f);
+            var ship = W1.SpawnServerDriven(_shipPrefab, _home, _homeAt + shipLocal, Quaternion.Euler(0f, 33f, 0f));
+            var pawn = SpawnInFrame(_thingPrefab, ship.Carried, new Vector3(0f, 0.5f, 2f), Quaternion.identity);
+            var eye = Child(pawn.transform, "eye", new Vector3(0f, 1.7f, 0f));
+            var chunks = new List<Container> { _home, Chunk(new Vector3Int(1, 0, 0)) };
+            var random = new System.Random(519);
+            int transforms = 0;
+            // 25 ScopeAnchored roots stand in for the other chunks: Nebula writes a posed root the same way whatever it is.
+            var roots = new List<Transform>();
+            foreach (var c in chunks) roots.Add(c.transform);
+            for (int i = 0; i < 25; i++)
+            {
+                var sky = new GameObject("far-" + i);
+                _objects.Add(sky);
+                sky.transform.position = new Vector3((i % 5 - 2) * 32768f, 0f, (i / 5 - 2) * 32768f + 65536f);
+                sky.AddComponent<ScopeAnchored>();
+                roots.Add(sky.transform);
+            }
+            foreach (var root in roots)
+            {
+                int piece = 0;
+                for (int b = 0; b < 6; b++)
+                {
+                    // Built apart and hung under the root whole, as a prefab instance arrives.
+                    var building = new GameObject("building").transform;
+                    _objects.Add(building.gameObject);
+                    transforms++;
+                    for (int p = 0; p < 10; p++)
+                    {
+                        var part = new GameObject("part").transform;
+                        part.SetParent(building, false);
+                        part.localPosition = new Vector3((float)random.NextDouble() * 8f - 4f, p * 0.6f, (float)random.NextDouble() * 8f - 4f);
+                        transforms++;
+                        for (int l = 0; l < 10; l++, piece++)
+                        {
+                            var leaf = new GameObject("piece");
+                            leaf.transform.SetParent(part, false);
+                            leaf.transform.localPosition = new Vector3((float)random.NextDouble() * 2f - 1f, (float)random.NextDouble(), (float)random.NextDouble() * 2f - 1f);
+                            transforms++;
+                            if (piece % 4 == 0) leaf.AddComponent<MeshRenderer>();
+                        }
+                    }
+                    building.SetParent(root, false);
+                    building.localPosition = new Vector3((float)random.NextDouble() * 4000f - 2000f, 0f, (float)random.NextDouble() * 4000f - 2000f);
+                }
+            }
+            var scene = IntoInstanceScene(chunks.ToArray());
+            try
+            {
+                AsClient();
+                PhysicsFrames.RenderAnchor = eye;
+                var modes = new[] { ("still", false, false), ("flying straight", true, false), ("turning", false, true), ("flying and turning", true, true) };
+                int f = 0;
+                foreach (var (name, flying, turning) in modes)
+                {
+                    var times = new List<double>();
+                    int written = 0, frames = 0;
+                    for (int i = 0; i < 100; i++, f++)
+                    {
+                        var local = Double3.From(shipLocal) + (flying ? new Double3(f * 2.5, 0.0, f * -1.5) : Double3.Zero);
+                        var turn = Quaternion.Euler(0f, 33f + (turning ? f * 0.5f : 0f), 0f);
+                        if (i == 0 || flying || turning) ship.transform.SetLocalPositionAndRotation(local.ToVector3(), turn);
+                        foreach (var r in roots) r.hasChanged = false;
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        PhysicsFrames.PoseForRender();
+                        long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        Assume.That(ClientScene.HeldFrame, Is.SameAs(ship.Carried.Frame));
+                        if (i < 10) continue;
+                        times.Add((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                        foreach (var r in roots) if (r.hasChanged) written++;
+                        frames++;
+                    }
+                    times.Sort();
+                    TestContext.WriteLine($"[held-ship-cost] {name}: pose {times[times.Count / 2]:0.000} ms median, {times[(int)(times.Count * 0.95)]:0.000} ms p95; " +
+                        $"{(double)written / frames:0.0} of {roots.Count} roots written a frame (2 chunks, 25 ScopeAnchored), {transforms + roots.Count} transforms under them");
+                }
+            }
+            finally
+            {
+                PhysicsFrames.RenderAnchor = null;
+                ClientScene.ForceFolded = true;
+                PhysicsFrames.PoseForRender();
+                OutOfInstanceScene(scene, chunks.ToArray());
+            }
+        }
     }
 }
