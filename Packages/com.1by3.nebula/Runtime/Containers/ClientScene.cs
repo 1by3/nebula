@@ -219,6 +219,7 @@ namespace Nebula
             Chain.Clear();
             Warned.Clear();
             Checked.Clear();
+            PosedByGame.RemoveWhere(go => go == null);
             _nextScan = 0f;
             _reflectionValid = false;
             ReflectionRefreshDue = null;
@@ -868,6 +869,35 @@ namespace Nebula
 
         private static readonly HashSet<GameObject> Warned = new HashSet<GameObject>();
         private static readonly HashSet<GameObject> Checked = new HashSet<GameObject>();
+        private static readonly HashSet<GameObject> PosedByGame = new HashSet<GameObject>();
+
+        /// <summary>
+        /// Mark a top-level object as posed by the game in the scene itself (as a <see cref="PosedInScene"/> component
+        /// does), so the client does not warn that nothing poses it with the scope. Nothing is written to it. Mark it before
+        /// the client first holds a frame with it loaded: an object already warned about stays warned about. The mark lasts
+        /// until <see cref="UnmarkPosedInScene"/> or until the object is destroyed, across sessions.
+        /// </summary>
+        /// <param name="root">The top-level object (a pool's root, a far-ground root, a telegraph view).</param>
+        public static void MarkPosedInScene(GameObject root)
+        {
+            if (root != null) PosedByGame.Add(root);
+        }
+
+        /// <summary>Take back <see cref="MarkPosedInScene"/>; an object scanned already is not warned about later.</summary>
+        /// <param name="root">The object marked.</param>
+        public static void UnmarkPosedInScene(GameObject root)
+        {
+            if (root != null) PosedByGame.Remove(root);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="root"/> is posed by the game in the scene: marked with <see cref="MarkPosedInScene"/> or
+        /// carrying a <see cref="PosedInScene"/> component.
+        /// </summary>
+        /// <param name="root">The object.</param>
+        /// <returns>True when the client leaves it to the game.</returns>
+        public static bool IsPosedInScene(GameObject root) =>
+            root != null && (PosedByGame.Contains(root) || root.TryGetComponent<PosedInScene>(out _));
         private static readonly HashSet<Scene> FrameScenes = new HashSet<Scene>();
         private static readonly List<GameObject> RootScratch = new List<GameObject>();
         private static float _nextScan;
@@ -922,13 +952,15 @@ namespace Nebula
                 if (Roots.ContainsKey(t) || t == anchorRoot || t == ContainerRegistry.RuntimeRoot) continue;
                 Checked.Add(go);
                 if (go.TryGetComponent<ScopeAnchored>(out _) || go.TryGetComponent<NetworkIdentity>(out _) || go.TryGetComponent<Container>(out _)) continue;
+                if (IsPosedInScene(go)) continue;
                 if (go.GetComponentInChildren<Camera>(true) != null || go.TryGetComponent<Canvas>(out _)) continue;
                 if (go.GetComponentInChildren<Renderer>(true) == null && go.GetComponentInChildren<Light>(true) == null) continue;
                 if (!Warned.Add(go)) continue;
                 NebulaLog.Warn($"'{go.name}' is drawn in the scope's scene but nothing poses it with the scope: while this client holds the frame of " +
                     $"'{(_frame != null && _frame.Owner != null ? _frame.Owner.name : "?")}' at its simulation pose, it stays at its scope-space pose, about " +
-                    "the held frame. Add a ScopeAnchored component to pose it with the scope (a sun, a sky, a far planet), or put it in a frame " +
-                    "(docs/frame-clusters.md D31).");
+                    "the held frame. Add a ScopeAnchored component to have Nebula pose it with the scope (a sun, a sky, a far planet placed in scope " +
+                    "coordinates), or put it in a frame; if the game already places it in the scene through Nebula's conversions (far ground, pooled " +
+                    "effects), add a PosedInScene component or call ClientScene.MarkPosedInScene (docs/frame-clusters.md D31).");
             }
             RootScratch.Clear();
         }
