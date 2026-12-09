@@ -323,6 +323,15 @@ namespace Nebula
         public InstanceContainerInfo Instance { get; internal set; }
         /// <summary>Dynamic containers: the entity carrying this container. Null for static ones.</summary>
         public NetworkIdentity Carrier { get; internal set; }
+        /// <summary>
+        /// A carried box whose carrier is not persistent (a planet the game spawns again on every start): the stable key
+        /// under which what rests in it is saved, and read back when the box is here again with authority
+        /// (<c>docs/frame-clusters.md</c> D34). Empty (the default) takes the key of the chunk grid this box hosts, when it
+        /// hosts one (<c>NebulaChunkedWorld.ActivateHostedGrid</c>), as <c>"host:" + gridKey</c>;
+        /// with neither, what rests in it is saved with its pose only and is not brought back. Set it on every start,
+        /// before anything in the box is saved, to the same value; a persistent carrier's own key is used instead.
+        /// </summary>
+        public string RiderKey { get; set; } = "";
         /// <summary>Dynamic containers: the carrier's net id, which names this container on the wire. 0 for static ones.</summary>
         public ulong CarrierNetId => Carrier != null ? Carrier.NetId : 0;
         /// <summary>How this container is named on the wire.</summary>
