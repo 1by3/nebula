@@ -1231,6 +1231,11 @@ what is saved, or in the protocol changed.
 - A client crossing (an entity changing container on a client) keeps its world pose through Unity's float
   re-parenting about the new box: when that box stands a kilometre off in the scene, a millimetre or so (1.4 mm at
   972 m in scenario 91), as before D31.
+- A top-level object the game places in the scene itself, through Nebula's conversions, every frame or as it plays
+  (far ground, pooled effects, telegraphs) is drawn where it belongs but would be warned about as unposed. A game
+  marks it with a `PosedInScene` component or `ClientScene.MarkPosedInScene(root)`: Nebula writes nothing to it and
+  does not warn. Unlike `ScopeAnchored`, it says the transform is a scene pose, not a scope-space one. The warning
+  names both markers (NEB-519 follow-up; scenario 91).
 
 **Analyzer.** No new NEB rule. What D31 asks of a game (mark an object, convert a stored scope-space position) is
 not visible in source: whether a root is drawn in the held scope, and whether a stored position means f or the scene,
