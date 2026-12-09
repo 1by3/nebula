@@ -715,5 +715,54 @@ namespace Nebula.Tests
             Assert.IsFalse(ClientScene.WarnedAbout(marked), "the marked one is not");
             Assert.AreEqual(warned, ClientScene.WarnedCount, "once: scanning again warns about nothing new");
         }
+
+        /// <summary>
+        /// A drawn root the game poses in the scene itself is not warned about, marked with a <see cref="PosedInScene"/>
+        /// component or with <see cref="ClientScene.MarkPosedInScene"/>, and Nebula writes nothing to it; an unmarked one
+        /// still is, and its warning names both markers.
+        /// </summary>
+        [Test]
+        public void ARootTheGamePosesInTheSceneIsNotWarnedAbout()
+        {
+            var pawn = SpawnInFrame(_thingPrefab, _planet.Carried, GroundLocal, GroundRotation);
+            var stray = new GameObject("stray-fx");
+            _objects.Add(stray);
+            stray.AddComponent<MeshRenderer>();
+            var byComponent = new GameObject("far-ground");
+            _objects.Add(byComponent);
+            byComponent.AddComponent<MeshRenderer>();
+            byComponent.AddComponent<PosedInScene>();
+            var byCall = new GameObject("fx-pool");
+            _objects.Add(byCall);
+            byCall.AddComponent<MeshRenderer>();
+            ClientScene.MarkPosedInScene(byCall);
+            try
+            {
+                var placed = new Vector3(12.5f, -3f, 40f);
+                byComponent.transform.SetPositionAndRotation(placed, Quaternion.Euler(0f, 30f, 0f));
+                byCall.transform.position = placed;
+                AsClient();
+                PhysicsFrames.RenderAnchor = pawn.transform;
+                PlacePlanet(CentreFor(Turn(0), Double3.From(GroundLocal)), Turn(0));
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex(
+                    "'stray-fx' is drawn in the scope's scene.*ScopeAnchored.*PosedInScene.*ClientScene\\.MarkPosedInScene"));
+                PhysicsFrames.PoseForRender();
+                ClientScene.WarnUnposed(new List<PhysicsFrame> { PlanetFrame }, pawn.transform, now: true);
+                PhysicsFrames.PoseForRender();
+                Assert.IsTrue(ClientScene.Holding, "the client holds the planet's frame");
+                Assert.IsTrue(ClientScene.WarnedAbout(stray), "the unmarked one is still warned about");
+                Assert.IsFalse(ClientScene.WarnedAbout(byComponent), "the one with PosedInScene is not");
+                Assert.IsFalse(ClientScene.WarnedAbout(byCall), "the one marked by the call is not");
+                Assert.IsTrue(ClientScene.IsPosedInScene(byComponent) && ClientScene.IsPosedInScene(byCall));
+                Assert.IsFalse(ClientScene.IsPosedInScene(stray));
+                Assert.AreEqual(placed, byComponent.transform.position, "Nebula writes nothing to a root posed by the game");
+                Assert.AreEqual(placed, byCall.transform.position, "nor to one marked by the call");
+            }
+            finally
+            {
+                ClientScene.UnmarkPosedInScene(byCall);
+            }
+            Assert.IsFalse(ClientScene.IsPosedInScene(byCall), "unmarked");
+        }
     }
 }
