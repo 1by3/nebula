@@ -1132,7 +1132,8 @@ unmarked root is warned about once and otherwise left as it was.
 - *What Nebula poses, once a frame, in `PhysicsFrames.PoseForRender`:* every other frame's pivot at P^-1 times its
   carrier's pose in f; the scope's posed roots at P^-1 times their f pose. Posed roots are the replicas of the held scope
   that stand at the top of the scene in its own space (not predicted here, not a scene entity), the scope's runtime
-  containers at the top of the registry's tree (a chunk; what hangs under it goes with it), and every enabled
+  containers at the top (a chunk; what hangs under it goes with it), under the registry's runtime root or a root of the
+  scope's own scene where `InstanceScenes` moved it, and every enabled
   `ScopeAnchored` object. Each root's f pose is kept in double (`ClientScene`), so the scene is written from double
   and never accumulates. A write to a posed root by anyone else (a game teleporting a replica) is taken as a scene
   pose and converted into f on the next pass.
@@ -1236,6 +1237,20 @@ what is saved, or in the protocol changed.
   marks it with a `PosedInScene` component or `ClientScene.MarkPosedInScene(root)`: Nebula writes nothing to it and
   does not warn. Unlike `ScopeAnchored`, it says the transform is a scene pose, not a scope-space one. The warning
   names both markers (NEB-519 follow-up; scenario 91).
+- A ship held in open space (a passenger standing aboard; the anchor on the pawn) poses the scope's chunks about it
+  wherever they live. Until this fix a chunk counted as a posed root only under the registry's runtime root, so in a
+  game with instance scenes, which makes each chunk a root of the scope's own scene, no chunk was posed: the ship's
+  body under its chunk was drawn at its scope pose, kilometres from the passenger (28.6 km in scenario 91 (f); 1.2 km
+  in Holoverse). After it: the hull, a replica beside it and the next chunk within 0.6, 0.5 and 1.3 mm of the double
+  truth while the ship flies and turns. Holding a ship in open space is correct now, but it is not cheaper than
+  folding: every frame the ship moves or turns, every posed root of the scope is written (27 roots of 667 transforms
+  each: the writes 0.04 ms, and 18,009 transforms left for Unity to sync and draw again, about what
+  `FrameDrawCostTests` prices at 2.4 ms for 16,700), where folding writes the ship's own frame alone. The same fix
+  poses a game's space chunks about a held planet (they were left at their scope pose; harmless 240 km off, wrong
+  nearer), and writes them each frame the planet turns. `ClientScene.AnchorSpeed` reads the fast-motion rule's
+  measure: it folds above 512 m/s of the anchor's motion through the held frame, smoothed over 0.25 s; frame and
+  tick aliasing reads that motion 4 to 6 % high, and noise across the direction of travel (a prediction correction,
+  a camera rig) reads it higher still, since the rule averages the length of each frame's step.
 
 **Analyzer.** No new NEB rule. What D31 asks of a game (mark an object, convert a stored scope-space position) is
 not visible in source: whether a root is drawn in the held scope, and whether a stored position means f or the scene,

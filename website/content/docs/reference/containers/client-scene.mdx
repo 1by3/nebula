@@ -67,6 +67,14 @@ How far, in degrees, the scope may turn in the scene before [`ReflectionRefreshD
 
 ## Properties
 
+### AnchorSpeed [#anchorspeed]
+
+```csharp
+public static double AnchorSpeed { get; }
+```
+
+The render anchor's speed through the frame it stands in, in metres a second, as the fast-motion rule reads it: the anchor's frame-local motion each rendered frame over `Time.unscaledDeltaTime`, smoothed over about a quarter of a second. The client folds above [`OriginShiftThreshold`](#originshiftthreshold) / [`FastMotionSeconds`](#fastmotionseconds) (512 m/s by default) and holds again below half that. Zero while nothing is measured.
+
 ### Holding [#holding]
 
 ```csharp
