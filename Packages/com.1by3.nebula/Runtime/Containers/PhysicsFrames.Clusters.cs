@@ -38,6 +38,18 @@ namespace Nebula
         /// </summary>
         public static double LargestClusterExtent { get; private set; }
 
+        /// <summary>
+        /// Worker: the largest <see cref="PhysicsFrame.FarthestSimulated"/> of any frame at the last pass, in metres: how far
+        /// from Unity's origin anything this worker simulates in a physics frame stands (<c>docs/frame-clusters.md</c> D37).
+        /// </summary>
+        public static double FarthestSimulated { get; private set; }
+
+        /// <summary>How many times a worker moved a cluster's origin (a shift of every member at once; tests and profiling).</summary>
+        internal static long ClusterOriginShifts;
+
+        /// <summary>How many members a worker moved from one cluster to another (merges, splits, placements; tests and profiling).</summary>
+        internal static long ClusterMemberMoves;
+
         /// <summary>The cluster size, in metres, past which the worker warns (<see cref="LargestClusterExtent"/>): 16 km, where floats are 2 mm apart at the ends.</summary>
         public static float ClusterExtentWarning = 16384f;
 
@@ -559,6 +571,7 @@ namespace Nebula
                     SceneManager.MoveGameObjectToScene(member.gameObject, scene);
                 }
                 member.SetParent(to.Root, false);
+                ClusterMemberMoves++;
                 var written = to.ToMember(at);
                 member.SetLocalPositionAndRotation(written, rotation);
                 if (anchored) to.Anchors[member] = new FrameCluster.Anchor { FrameLocal = at, Written = written };
@@ -629,10 +642,11 @@ namespace Nebula
         /// <summary>
         /// Worker: bring each frame's clusters up to date, every <see cref="ClusterPassTicks"/> ticks per frame
         /// (<c>docs/frame-clusters.md</c> §3). Members are hashed to cells of <see cref="PhysicsFrame.ClusterReach"/>;
-        /// clusters whose cells touch merge into the one with the most colliders (D11), a cluster whose parts have two
-        /// empty cells between them splits and its largest part stays; then each cluster's origin follows the centre of its
-        /// members' bounds, or of the authoritative entities among and in them when there are any (D19), and that step
-        /// runs every tick, between passes too. Runs after the scenes stepped and the frames' motion was sampled, when
+        /// clusters whose cells touch merge into the one that brings the most simulated entities, then colliders (D38,
+        /// D11), a cluster whose parts have two empty cells between them splits and the part with the most simulated
+        /// entities stays (D39); then each cluster's origin follows the centre of its members' bounds, or of the
+        /// authoritative entities among and in them when there are any (D19), every tick with one cluster and at each pass
+        /// where its claim has room with several (D40). Runs after the scenes stepped and the frames' motion was sampled, when
         /// nothing is queued in PhysX. A frame whose members all lie in one group of touching cells (every small frame)
         /// costs a bounds check.
         /// </summary>
@@ -641,7 +655,7 @@ namespace Nebula
             if (RendersFrames || Frames.Count == 0) return;
             PruneDestroyed();
             int every = Math.Max(1, ClusterPassTicks);
-            double largest = 0.0;
+            double largest = 0.0, farthest = 0.0;
             for (int i = 0; i < Frames.Count; i++)
             {
                 var frame = Frames[i];
@@ -653,8 +667,10 @@ namespace Nebula
                 }
                 else OriginStep(frame);
                 largest = Math.Max(largest, frame.LargestExtent);
+                farthest = Math.Max(farthest, frame.FarthestSimulated);
             }
             LargestClusterExtent = largest;
+            FarthestSimulated = farthest;
         }
 
         /// <summary>
@@ -871,18 +887,27 @@ namespace Nebula
         {
             var clusters = frame.Clusters;
             frame.LargestExtent = 0.0;
+            double farthest = 0.0;
             for (int c = 0; c < clusters.Count; c++)
             {
                 var cluster = clusters[c];
                 if (cluster.Root == null || cluster.Root.childCount == 0) continue;
                 // Nothing simulated in it (no authoritative entity, no entity standing in the frame): the origin stays
                 // where it is; loaded containers alone never pull it (NEB-515).
-                if (!Bounds(cluster, out var min, out var max)) continue;
+                bool simulated = Bounds(cluster, out var min, out var max, out double far);
+                farthest = Math.Max(farthest, far);
+                if (!simulated) continue;
                 var centre = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
                 frame.LargestExtent = Math.Max(frame.LargestExtent, Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)));
-                // Several clusters: each stays in its claim (D12), laid out by the pass, not following its members.
-                if (frame.ClaimUnit <= 0.0 && NextOrigin(cluster, centre, out var origin)) ShiftOrigin(cluster, origin);
+                // Several clusters: each follows what it simulates while the claim it needs there is free (D40); else it
+                // keeps its place in the layout (D12).
+                if (NextOrigin(cluster, centre, out var origin))
+                {
+                    if (frame.ClaimUnit <= 0.0) ShiftOrigin(cluster, origin);
+                    else FollowInClaims(frame, cluster, origin);
+                }
             }
+            frame.FarthestSimulated = farthest;
             if (frame.LargestExtent > ClusterExtentWarning && Time.realtimeSinceStartup - frame.WarnedAt > 60f)
             {
                 frame.WarnedAt = Time.realtimeSinceStartup;
@@ -963,6 +988,7 @@ namespace Nebula
             // What moving costs is the collider GameObjects under what moves (D11): counted now, per cluster and group.
             var colliders = new Dictionary<(FrameCluster, int), long>();
             var members = new Dictionary<(FrameCluster, int), int>();
+            var simulates = new Dictionary<(FrameCluster, int), int>();
             for (int i = 0; i < _pass.Count; i++)
             {
                 if (!_pass[i].First) continue;
@@ -972,11 +998,15 @@ namespace Nebula
                 colliders[key] = n + _colliderScratch.Count;
                 members.TryGetValue(key, out int k);
                 members[key] = k + 1;
+                simulates.TryGetValue(key, out int b);
+                simulates[key] = b + SimulatedIn(_pass[i].Transform);
             }
             _colliderScratch.Clear();
             long Weight(FrameCluster c, int g) => colliders.TryGetValue((c, g), out long n) ? n : 0;
             int Count(FrameCluster c, int g) => members.TryGetValue((c, g), out int n) ? n : 0;
-            // Each cluster keeps its largest part (a split, D11).
+            int Bodies(FrameCluster c, int g) => simulates.TryGetValue((c, g), out int n) ? n : 0;
+            // Each cluster keeps one part (a split): the one with the most entities this worker simulates, so the fewest
+            // of them are placed again (D39); on a tie its largest part (D11).
             var kept = new Dictionary<FrameCluster, int>();
             foreach (var kv in clusterGroups)
             {
@@ -985,12 +1015,16 @@ namespace Nebula
                 for (int i = 1; i < kv.Value.Count; i++)
                 {
                     int g = kv.Value[i];
+                    int bg = Bodies(c, g), bb = Bodies(c, best);
                     long wg = Weight(c, g), wb = Weight(c, best);
-                    if (wg > wb || (wg == wb && (Count(c, g) > Count(c, best) || (Count(c, g) == Count(c, best) && g < best)))) best = g;
+                    if (bg > bb || (bg == bb && (wg > wb || (wg == wb && (Count(c, g) > Count(c, best) || (Count(c, g) == Count(c, best) && g < best)))))) best = g;
                 }
+                if (kv.Value.Count > 1) KeptBySimulated++;
                 kept[c] = best;
             }
-            // Each group is kept by the heaviest cluster that keeps it (a merge, D11), or goes to a new cluster.
+            // Each group is kept by the cluster that brings it the most simulated entities, so a town is never placed
+            // again about a ship that came to it (D38); on a tie, the heaviest by collider GameObjects (D11); or it goes to
+            // a new cluster.
             var keeper = new Dictionary<int, FrameCluster>();
             foreach (var kv in groupClusters)
             {
@@ -1000,8 +1034,9 @@ namespace Nebula
                     var c = kv.Value[i];
                     if (kept[c] != kv.Key) continue;
                     if (best == null) { best = c; continue; }
+                    int bc = Bodies(c, kv.Key), bb = Bodies(best, kv.Key);
                     long wc = Weight(c, kv.Key), wb = Weight(best, kv.Key);
-                    if (wc > wb || (wc == wb && frame.IndexOfCluster(c) < frame.IndexOfCluster(best))) best = c;
+                    if (bc > bb || (bc == bb && (wc > wb || (wc == wb && frame.IndexOfCluster(c) < frame.IndexOfCluster(best))))) best = c;
                 }
                 keeper[kv.Key] = best;
             }
@@ -1018,6 +1053,17 @@ namespace Nebula
                     x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y); z1 = Math.Max(z1, p.Z);
                 }
                 keeper[g] = NewCluster(frame, new Double3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5));
+            }
+            // A cluster that splits re-centres on the part it keeps before its claim is laid out (D39): the origin it had
+            // followed the whole, half-way to the part that left.
+            foreach (var kv in clusterGroups)
+            {
+                if (kv.Value.Count < 2) continue;
+                var c = kv.Key;
+                int g = kept[c];
+                if (keeper[g] != c || !SimulatedCentre(g, out var centre)) continue;
+                // Frame-local positions and cells do not change with the origin: the pass's records stay right.
+                if (NextOrigin(c, centre, out var origin)) ShiftOrigin(c, origin);
             }
             // 3. Move the members, one batch per cluster they join.
             var batches = new Dictionary<FrameCluster, List<Transform>>();
@@ -1047,6 +1093,35 @@ namespace Nebula
             return batches.Count > 0;
         }
 
+        /// <summary>How many splits kept a part by its simulated entities (D39; tests).</summary>
+        internal static long KeptBySimulated;
+
+        /// <summary>The centre of the box around the members of group <paramref name="g"/> of the pass that are or hold an entity this worker simulates.</summary>
+        private static bool SimulatedCentre(int g, out Double3 centre)
+        {
+            bool any = false;
+            Double3 lo = default, hi = default;
+            for (int i = 0; i < _pass.Count; i++)
+            {
+                if (!_pass[i].First || Find(_pass[i].Cell) != g || SimulatedIn(_pass[i].Transform) == 0) continue;
+                Grow(ref lo, ref hi, ref any, _pass[i].Position);
+            }
+            centre = any ? new Double3((lo.X + hi.X) * 0.5, (lo.Y + hi.Y) * 0.5, (lo.Z + hi.Z) * 0.5) : default;
+            return any;
+        }
+
+        /// <summary>How many entities this worker simulates in a member: itself, or those standing in it when it is a container.</summary>
+        private static int SimulatedIn(Transform member)
+        {
+            if (member == null) return 0;
+            if (member.TryGetComponent<NetworkIdentity>(out var id) && id.HasAuthority) return 1;
+            if (!member.TryGetComponent<Container>(out var box)) return 0;
+            int n = 0;
+            var entities = box.Entities;
+            for (int e = 0; e < entities.Count; e++) if (entities[e] != null && entities[e].HasAuthority) n++;
+            return n;
+        }
+
         /// <summary>
         /// The box the cluster's origin centres on: about what this worker simulates in it (the authoritative entities
         /// among its members and in its member containers) when there is any, as the frame's origin followed before
@@ -1054,8 +1129,9 @@ namespace Nebula
         /// standing directly in the frame. False when there is neither: loaded containers alone (chunks left behind after a
         /// merge, say) do not move the origin (NEB-515).
         /// </summary>
-        private static bool Bounds(FrameCluster c, out Double3 min, out Double3 max)
+        private static bool Bounds(FrameCluster c, out Double3 min, out Double3 max, out double farthest)
         {
+            farthest = 0.0;
             min = new Double3(double.MaxValue, double.MaxValue, double.MaxValue);
             max = new Double3(double.MinValue, double.MinValue, double.MinValue);
             EnsureInfos(c);
@@ -1066,7 +1142,11 @@ namespace Nebula
                 var info = infos[i];
                 if (info.T == null) continue;
                 if (info.Id != null && info.Id.HasAuthority)
-                    Grow(ref min, ref max, ref simulated, c.MemberOrigin + info.T.localPosition);
+                {
+                    var local = info.T.localPosition;
+                    Grow(ref min, ref max, ref simulated, c.MemberOrigin + local);
+                    farthest = Math.Max(farthest, local.magnitude); // the root is at the identity: localPosition is simulation space
+                }
                 if (info.Box != null)
                 {
                     var entities = info.Box.Entities;
@@ -1075,7 +1155,9 @@ namespace Nebula
                         var entity = entities[e];
                         if (entity == null || !entity.HasAuthority) continue;
                         // The cluster's root is at the identity in its scene: a world position there is root-local.
-                        Grow(ref min, ref max, ref simulated, c.MemberOrigin + entity.transform.position);
+                        var sim = entity.transform.position;
+                        Grow(ref min, ref max, ref simulated, c.MemberOrigin + sim);
+                        farthest = Math.Max(farthest, sim.magnitude);
                     }
                 }
             }

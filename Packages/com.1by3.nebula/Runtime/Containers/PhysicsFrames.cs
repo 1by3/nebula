@@ -362,6 +362,15 @@ namespace Nebula
         /// <summary>The longest side of the box around one cluster's members at the last pass, in metres.</summary>
         internal double LargestExtent;
 
+        /// <summary>
+        /// Worker: how far from Unity's origin, in metres, the farthest body this worker simulates in the frame stood in
+        /// its cluster's simulation space at the last cluster pass (the authoritative entities among and in its clusters'
+        /// members). What a body's float precision follows: 0.12 mm of spacing to 2 km, 0.5 mm to 8 km, 4 mm at 50 km.
+        /// <c>docs/frame-clusters.md</c> D37 says what Nebula holds it to; a game can show it in a dev command.
+        /// 0 on a client and before the first pass.
+        /// </summary>
+        public double FarthestSimulated { get; internal set; }
+
         /// <summary>Ticks since the last cluster pass over this frame (<see cref="PhysicsFrames.ClusterPassTicks"/>).</summary>
         internal int SincePass;
 
@@ -1975,6 +1984,7 @@ namespace Nebula
                 }
                 _sleeperScratch.Clear();
                 BeginRebase();
+                if (!RendersFrames) ClusterOriginShifts++;
                 cluster.Origin = origin;
                 cluster.MoveMembers(origin);
                 // A client's histories and buffers are container-local and its behaviours keep nothing in simulation space

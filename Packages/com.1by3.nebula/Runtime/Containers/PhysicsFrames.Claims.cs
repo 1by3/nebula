@@ -600,8 +600,8 @@ namespace Nebula
 
         /// <summary>
         /// Lay out every cluster's claim for its cells: first each claim that still holds its cluster's cells shrinks to
-        /// them; then the rest, the clusters with the most collider GameObjects first (D11) and empty ones last, grow in
-        /// place, move within their claim, or take a new one.
+        /// them; then the rest, the clusters that simulate the most entities first (D41), then the most collider
+        /// GameObjects (D11), and empty ones last, grow in place, move within their claim, or take a new one.
         /// </summary>
         internal static void FitClaims(PhysicsFrame frame)
         {
@@ -617,13 +617,13 @@ namespace Nebula
                     DropClaim(frame, c);
                     continue;
                 }
-                if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize))
+                if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize) && !Drifted(frame, c, nLo, nHi - nLo))
                 {
                     if (nLo != c.ClaimLo || nHi - nLo != c.ClaimSize) SetClaim(frame, c, nLo, nHi - nLo);
                     continue;
                 }
                 bool members = c.Root != null && c.Root.childCount > 0;
-                long weight = members ? CollidersOf(c) : -1;
+                long weight = members ? LayoutWeight(c) : -1;
                 int at = 0;
                 while (at < _toFit.Count && _toFitWeight[at] >= weight) at++;
                 _toFit.Insert(at, c);
@@ -652,12 +652,39 @@ namespace Nebula
                 cLo = Vector3Int.Min(cLo, cell);
                 cHi = Vector3Int.Max(cHi, cell);
             }
-            double reach = ReachOf(frame), unit = frame.ClaimUnit, half = reach * 0.5;
-            var a = c.MemberOrigin;
-            nLo = new Vector3Int(Down((cLo.x * reach - a.X - half) / unit), Down((cLo.y * reach - a.Y - half) / unit), Down((cLo.z * reach - a.Z - half) / unit));
-            nHi = new Vector3Int(Up(((cHi.x + 1) * reach - a.X + half) / unit), Up(((cHi.y + 1) * reach - a.Y + half) / unit), Up(((cHi.z + 1) * reach - a.Z + half) / unit));
+            NeedAbout(frame, c.MemberOrigin, cLo, cHi, out nLo, out nHi);
             return true;
         }
+
+        /// <summary>The lattice box cells <paramref name="cLo"/> to <paramref name="cHi"/> need with the origin at <paramref name="a"/>.</summary>
+        private static void NeedAbout(PhysicsFrame frame, Double3 a, Vector3Int cLo, Vector3Int cHi, out Vector3Int nLo, out Vector3Int nHi)
+        {
+            double reach = ReachOf(frame), unit = frame.ClaimUnit, half = reach * 0.5;
+            nLo = new Vector3Int(Down((cLo.x * reach - a.X - half) / unit), Down((cLo.y * reach - a.Y - half) / unit), Down((cLo.z * reach - a.Z - half) / unit));
+            nHi = new Vector3Int(Up(((cHi.x + 1) * reach - a.X + half) / unit), Up(((cHi.y + 1) * reach - a.Y + half) / unit), Up(((cHi.z + 1) * reach - a.Z + half) / unit));
+        }
+
+        /// <summary>
+        /// A claimed cluster's origin follows what it simulates, as one cluster's does (D19), when the claim its cells need
+        /// about the new origin is free (<c>docs/frame-clusters.md</c> D40): the origin moves, and the claim with it. With no
+        /// room there it stays, and the cluster keeps its place in the layout. True when it moved.
+        /// </summary>
+        internal static bool FollowInClaims(PhysicsFrame frame, FrameCluster c, Double3 origin)
+        {
+            if (frame.ClaimUnit <= 0.0 || !c.HasClaim || !NeedOf(frame, c, out var cLo, out var cHi, out _, out _)) return false;
+            NeedAbout(frame, origin, cLo, cHi, out var nLo, out var nHi);
+            var size = nHi - nLo;
+            if (Volume(size) > MaxClaimCells || !Free(frame, nLo, size, c)) return false;
+            // Only towards Unity's origin's side of the layout: never to a place farther out than the claim it has.
+            if (CentreDistance(nLo, size) > CentreDistance(c.ClaimLo, c.ClaimSize) + ClaimSlack(frame)) return false;
+            ShiftOrigin(c, origin);
+            SetClaim(frame, c, nLo, size);
+            FollowedInClaims++;
+            return true;
+        }
+
+        /// <summary>How many times a claimed cluster's origin followed what it simulates (D40; tests and profiling).</summary>
+        internal static long FollowedInClaims;
 
         private static int Down(double v) => (int)Math.Floor(v + 1e-9);
         private static int Up(double v) => (int)Math.Ceiling(v - 1e-9);
@@ -682,7 +709,9 @@ namespace Nebula
                 return;
             }
             var need = nHi - nLo;
-            if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize))
+            bool members0 = c.Root != null && c.Root.childCount > 0;
+            // Where its members are, inside the claim it has, while that is no farther out than the slack (D37).
+            if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize) && !(members0 && Drifted(frame, c, nLo, need)))
             {
                 if (nLo != c.ClaimLo || need != c.ClaimSize) SetClaim(frame, c, nLo, need);
                 return;
@@ -712,22 +741,23 @@ namespace Nebula
                 {
                     var lo = c.ClaimLo + new Vector3Int((c.ClaimSize.x - size.x) / 2, (c.ClaimSize.y - size.y) / 2, (c.ClaimSize.z - size.z) / 2);
                     if (level) lo.y = nLo.y;
-                    // Where the members are, with no move at all, when that room is free and it is not more than one claim
-                    // unit further from Unity's origin than the claim it had or the place inside it: a refit does not move
-                    // members that still fit from where they are (NEB-515).
-                    if (Free(frame, nLo, need, c) && FarCorner(nLo, need) <= Math.Max(FarCorner(c.ClaimLo, c.ClaimSize), FarCorner(lo, size)) + 1.0)
+                    // Where the members are, with no move at all, when that room is free and no farther from Unity's origin
+                    // than the slack beyond the nearest free place: a refit does not move members that still fit from where
+                    // they are (NEB-515), and a travelling cluster does not creep away from Unity's origin one refit at a time
+                    // (D37; the bound was "one unit further than the claim it had", which ratchets).
+                    if (Free(frame, nLo, need, c) && !Drifted(frame, c, nLo, need))
                     {
                         SetClaim(frame, c, nLo, need);
                         return;
                     }
-                    if (Free(frame, lo, size, c))
+                    if (Free(frame, lo, size, c) && !Drifted(frame, c, lo, size))
                     {
                         Place(frame, c, lo, size, cLo);
                         return;
                     }
                 }
                 // Grown where it is: no move at all when the room is free; else whichever has fewer colliders moves.
-                if (Overlaps(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize))
+                if (Overlaps(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize) && !Drifted(frame, c, nLo, need))
                 {
                     if (Free(frame, nLo, need, c))
                     {
@@ -759,13 +789,27 @@ namespace Nebula
             Place(frame, c, NearestFree(frame, size, level ? nLo.y : (int?)null, c), size, cLo);
         }
 
-        /// <summary>The distance from Unity's origin to a lattice box's farthest corner, in lattice cells.</summary>
-        private static double FarCorner(Vector3Int lo, Vector3Int size)
+        /// <summary>
+        /// How far, in lattice cells, a cluster's claim may sit beyond the free place nearest Unity's origin that would hold
+        /// it before the cluster is placed there again (D37): <see cref="OriginShiftThreshold"/>, and at least one cell.
+        /// The hysteresis that keeps a refit from moving a town that did not move (NEB-515).
+        /// </summary>
+        internal static double ClaimSlack(PhysicsFrame frame) => Math.Max(1.0, OriginShiftThreshold / Math.Max(1.0, frame.ClaimUnit));
+
+        /// <summary>
+        /// Whether a claim box for <paramref name="c"/> at <paramref name="lo"/> (size <paramref name="size"/>) sits more
+        /// than <see cref="ClaimSlack"/> farther from Unity's origin than the free place nearest it that a box of that
+        /// size could take (<c>docs/frame-clusters.md</c> D37): then the cluster is placed there instead, an origin shift.
+        /// A box within one slack of Unity's origin is never drifted, so a cluster near the middle costs no search.
+        /// </summary>
+        private static bool Drifted(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size)
         {
-            double x = Math.Max(Math.Abs(lo.x), Math.Abs(lo.x + size.x));
-            double y = Math.Max(Math.Abs(lo.y), Math.Abs(lo.y + size.y));
-            double z = Math.Max(Math.Abs(lo.z), Math.Abs(lo.z + size.z));
-            return Math.Sqrt(x * x + y * y + z * z);
+            double slack = ClaimSlack(frame);
+            double at = CentreDistance(lo, size);
+            if (at <= slack) return false;
+            if (Volume(size) > MaxSearchedClaimCells) return false; // a large claim is placed beyond the others anyway
+            var nearest = NearestFree(frame, size, frame.KeepOriginLevel ? lo.y : (int?)null, c);
+            return at > CentreDistance(nearest, size) + slack;
         }
 
         /// <summary>The distance from Unity's origin to the centre of a lattice box, in lattice cells.</summary>
@@ -886,6 +930,18 @@ namespace Nebula
                         if (frame.ReservedClaims.Count > 0 && frame.ReservedClaims.ContainsKey(k)) return false;
                     }
             return true;
+        }
+
+        /// <summary>
+        /// Which cluster is laid out first, nearest Unity's origin (D41): the one with the most entities this worker
+        /// simulates, then the most collider GameObjects (D11).
+        /// </summary>
+        private static long LayoutWeight(FrameCluster c)
+        {
+            if (c.Root == null) return 0;
+            long simulated = 0;
+            for (int i = 0; i < c.Root.childCount; i++) simulated += SimulatedIn(c.Root.GetChild(i));
+            return simulated * (1L << 32) + CollidersOf(c);
         }
 
         private static long CollidersOf(FrameCluster c)
