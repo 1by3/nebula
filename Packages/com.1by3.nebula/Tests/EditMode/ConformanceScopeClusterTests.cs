@@ -561,6 +561,56 @@ namespace Nebula.Tests
             ScopeFrames.Remove(InstanceKey);
         }
 
+        // ------------------------------------------------------------------------------------ chunk rows (NEB-524)
+
+        /// <summary>
+        /// NEB-524: the lease row of a chunk the allocator asks for around a far cluster (a ship dropped out of a warp
+        /// 51,000 km away) carries the chunk's true absolute centre, whichever cluster the chunk stands about, so every
+        /// process that registers the chunk from its row (a client, the first frame it draws it) puts it where it is.
+        /// Before the fix the row's centre was the chunk's centre in one cluster's simulation space, taken back to absolute
+        /// through whichever cluster's claim lies nearest that point, which can be another one: whole cells off.
+        /// </summary>
+        [TestCase(false, TestName = "AChunkRowBesideAFarClusterCarriesItsTrueAbsoluteCentre(a cluster with members)")]
+        [TestCase(true, TestName = "AChunkRowBesideAFarClusterCarriesItsTrueAbsoluteCentre(a place only reserved, as a drop-out's)")]
+        public void AChunkRowBesideAFarClusterCarriesItsTrueAbsoluteCentre(bool reservedOnly)
+        {
+            var far = new Double3(3_667_968.0 + 512.37, 423_936.0 - 22.0, 10_817_536.0 + 300.61);
+            var homeChunk = Chunk(Vector3Int.zero, ground: true);
+            Crate(homeChunk, new Vector3(0.37f, 0.5f, 0.61f));
+            var farCoord = CoordOf(far);
+            if (reservedOnly)
+            {
+                // A second group elsewhere, so the scope is already simulated in clusters when the ship drops out.
+                Crate(Chunk(CoordOf(new Double3(-1_000_000_000.0, 0.0, 0.0)), ground: true), new Vector3(0.37f, 0.5f, 0.61f));
+                ScopeClusters.Pass();
+                // What placing an entity at an absolute point does first: the place is converted, reserving a cluster there (D26).
+                ContainerRegistry.ToFramePrecise(far, Id);
+            }
+            else
+            {
+                Crate(Chunk(farCoord, ground: true), new Vector3(0.37f, 0.5f, 0.61f));
+                ScopeClusters.Pass();
+            }
+            Assume.That(ScopeClusters.ClustersOf(Id).Count, Is.GreaterThanOrEqualTo(2), "a cluster 11 million metres from home");
+            int wrong = 0, total = 0;
+            double worst = 0;
+            Vector3Int worstCoord = default;
+            foreach (var around in new[] { Vector3Int.zero, farCoord })
+                for (int x = -6; x <= 6; x++)
+                for (int y = -6; y <= 6; y++)
+                for (int z = -6; z <= 6; z++)
+                {
+                    var coord = around + new Vector3Int(x, y, z);
+                    var row = RuntimeGridAllocator.RowPlacement(_space, coord);
+                    double error = Distance(row.Center, ChunkAbs(coord));
+                    total++;
+                    if (error > Millimetre) wrong++;
+                    if (error > worst) { worst = error; worstCoord = coord - around; }
+                }
+            Debug.Log($"[scope-clusters] chunk rows: {wrong} of {total} off their true centre, worst {worst:0.000} m (at {worstCoord} from its cluster's chunk)");
+            Assert.AreEqual(0, wrong, $"every row at its chunk's true centre (worst {worst:0.000} m at {worstCoord})");
+        }
+
         // ------------------------------------------------------------------------------------ costs
 
         [Test]
