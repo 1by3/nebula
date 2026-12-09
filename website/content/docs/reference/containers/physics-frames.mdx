@@ -167,6 +167,14 @@ public static double LargestClusterExtent { get; }
 
 The largest cluster on this worker at the last pass: the longest side, in metres, of the box around one cluster's members (`docs/frame-clusters.md` D5). A cluster is never cut, so a chain of members closer than [`PhysicsFrame.ClusterReach`](/docs/reference/containers/physics-frame#clusterreach) to each other is one long cluster, simulated less precisely at its ends; this makes that case visible. Past [`ClusterExtentWarning`](#clusterextentwarning) the worker logs a warning, at most once a minute per frame.
 
+### FarthestSimulated [#farthestsimulated]
+
+```csharp
+public static double FarthestSimulated { get; }
+```
+
+Worker: the largest [`PhysicsFrame.FarthestSimulated`](/docs/reference/containers/physics-frame#farthestsimulated) of any frame at the last pass, in metres: how far from Unity's origin anything this worker simulates in a physics frame stands (`docs/frame-clusters.md` D37).
+
 ## Events
 
 ### Created [#created]

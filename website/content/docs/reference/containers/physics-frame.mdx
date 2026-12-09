@@ -23,6 +23,14 @@ public IReadOnlyList<FrameCluster> Clusters { get; }
 
 The clusters the frame is simulated in (`docs/frame-clusters.md`): one on a client and for any frame whose contents stay within [`ClusterReach`](#clusterreach) of each other; one for each far-apart group on a worker.
 
+### FarthestSimulated [#farthestsimulated]
+
+```csharp
+public double FarthestSimulated { get; }
+```
+
+Worker: how far from Unity's origin, in metres, the farthest body this worker simulates in the frame stood in its cluster's simulation space at the last cluster pass (the authoritative entities among and in its clusters' members). What a body's float precision follows: 0.12 mm of spacing to 2 km, 0.5 mm to 8 km, 4 mm at 50 km. `docs/frame-clusters.md` D37 says what Nebula holds it to; a game can show it in a dev command. 0 on a client and before the first pass.
+
 ### ClusterReach [#clusterreach]
 
 ```csharp

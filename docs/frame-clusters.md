@@ -1426,6 +1426,94 @@ after, 0 off. Scenario 94 (b), `ConformanceClientStateAppliedTests`, a real clie
 from its first frame, one shift; with the rule in an `Update` before the client's, the first frame is drawn
 52,387,656 m out and 1,686 mm off, the next 0.015 mm.
 
+## 8o. Nothing simulates far from its cluster's origin (NEB-525)
+
+**What a game found** (Holoverse, M6 recordings `k1d`, `k2f`, `k3`; reach 3,072 m). A ship that dropped out 50 km
+above a town and flew down to it, leasing ground chunks on the way, ended up simulated about 49 km from Unity's origin
+in its cluster: with several clusters an origin did not follow its members (D12), and each claim refit took the box
+where the members were as long as it was "no more than one claim unit further from Unity's origin than the claim it
+had" (NEB-515), a bound that ratchets one unit a refit. At the merge the ship's cluster had more colliders (its chunks),
+so it kept the group (D11) and the town's players, buggies and crates were placed again 49.3 km out (12.6 km in
+another run), stepping 1 to 2.7 mm. When the ship left, the town kept that origin for as long as the frame had several
+clusters.
+
+**D37 The invariant, and what is held.** On a worker, a body this worker simulates in a clustered frame stands in its
+cluster's simulation space no farther from Unity's origin than:
+
+- with one cluster: `OriginShiftThreshold` plus half the extent of what the cluster simulates (D19: the origin follows
+  the centre of the box around it; D5: a cluster is never cut, so a chain's ends are that far out);
+- with several: the same, plus the distance of its cluster's place in the layout. The cluster that simulates the most
+  keeps the middle (D41); any other sits at most `ClaimSlack` (`OriginShiftThreshold` in lattice cells, at least one)
+  beyond the free place nearest Unity's origin that would hold its claim, two lattice cells out in a frame of two.
+
+That is what scenario 95 asserts for every body every tick. The bound is not a flat 2,048 m, for two reasons, and both
+are design: a frame of several clusters lays them side by side in simulation space so a distance test across clusters
+reads far (D12), so every cluster but one sits a few cells out (0.5 mm of float spacing to 8 km, 1 mm to 16 km); and a
+cluster is as long as its chain (D5), with its ends half that length out. A cluster is placed again, an origin shift
+of every member, when its claim is more than the slack beyond that nearest free place (`Drifted`): a refit no longer
+takes "where the members are" past it, a claim no longer shrinks in place past it, and growing in place stops there.
+A town nobody moved still keeps its origin through a refit (scenario 89).
+
+`PhysicsFrame.FarthestSimulated` (and `PhysicsFrames.FarthestSimulated`, the largest over the worker's frames) is the
+counter: at each cluster pass, how far from Unity's origin the farthest body this worker simulates in the frame stands
+in its cluster's simulation space, the number a body's precision follows. A game can show it in a dev command.
+
+**D38 A merge is kept by the cluster that brings the most simulated entities.** Then, on a tie, the one with the most
+collider GameObjects (D11, which decided alone before). So a ship that comes to a town joins the town's cluster, and
+the town's bodies are not placed again at all: no step, no wake. What moves is the ship and its chunks, placed again
+from their exact frame-local points (composed in double, §3) about an origin near Unity's.
+
+- *Cost, and why it is acceptable:* with a scene per cluster (`Separate`) the colliders that move are now the lighter
+  side's in simulated entities, not in colliders, so a ship with many chunks moves more colliders into the town's
+  scene than the town would have moved into its. A move is a re-parent and a pose (§3); measured in scenario 95's
+  cost case, a tick with a move took 0.3 to 0.5 ms against 0.1 to 0.2 ms without.
+
+**D39 A split keeps the part with the most simulated entities, and the cluster re-centres on it.** Then, on a tie,
+the largest by colliders (D11). Before its claim is laid out, the splitting cluster's origin moves to the centre of
+what the part it keeps simulates (D19's rule, by `OriginShiftThreshold`): with one cluster its origin followed the
+whole, half-way to the part that is leaving. The part that leaves gets a new cluster, placed as any new one.
+
+**D40 A claimed cluster's origin follows what it simulates when there is room.** At each pass, when the centre of
+what a cluster simulates is more than `OriginShiftThreshold` from its origin (D19's rule) and the claim its cells need
+about the new origin is free and no farther out, the origin moves and the claim with it (`FollowInClaims`). With no
+room it stays where the layout put it (D37's bound).
+
+**D41 The cluster that simulates the most is laid out first.** `FitClaims` lays clusters out by simulated entities,
+then collider GameObjects (D11): a town takes the middle before a ship with a trail of chunks.
+
+**Travelling clusters.** A lone entity takes its cluster with it (D15, unchanged). A cluster that travels with other
+members (a ship and the chunks leased under it) refits as its cells change; the first refit that would put its claim
+past the slack places it again at the nearest free place, one origin shift (sleepers stay asleep, velocities are kept,
+`OnOriginShifted` is heard, §3). Contacts across a shift are kept: every member moves by the same delta in one
+`SyncTransforms`.
+
+**Chains (NEB-517).** Not cut (D5 stands). D38 to D41 remove the far origin a merge or a split could leave a town on,
+which is half of what NEB-517 saw; what remains is D5's: in a chain of groups closer than the reach to each other, the
+ends are half the chain's length from its origin. The worst case is half the chain's extent plus `OriginShiftThreshold`,
+warned past `ClusterExtentWarning` (16 km). Closing it needs either cutting chains (a seam where two members can touch)
+or an origin that weighs where most bodies are rather than the box's centre; neither is done here.
+
+**Clients and scope clusters.** Nothing a client is told changes: a client keeps one cluster and no claims (§8b), and
+cluster origins are a worker's simulation space, which never goes on the wire (D24). Scenarios 91 and 94 pass
+unchanged. A scope's clusters (D21 to D27) keep their own rule, D23's `RecentreDistance` (8,192 m), unchanged here.
+
+**Measured** (scenario 95, `ConformanceClusterOriginTests`, both scene modes; a planet frame, reach 3,072 m; a town
+of three resting crates; a ship dropping in 50 km away at 1,000 m/s, leasing a chunk with six colliders under it every
+reach, resting beside the town, then leaving 25 km):
+
+| | Before | After |
+|---|---|---|
+| Ship during the 50 km travel, from Unity's origin | 37,602 m | 10,415 m |
+| Town bodies after the merge (at most, during travel) | 48,107 m | 5,123 m (one cluster 6 km long, D37's bound 5,125 m) |
+| Town bodies after the split | 6,037 m | 3 m |
+| Resting crates' worst step, any phase | 0.049 mm | 0.000 mm |
+| Resting crates woken | 0 | 0 |
+
+Cost (explicit case, `Separate` and `Shared`): a ship with its trail flying 20 km had 5 ticks with an origin shift or a
+member move at 300 m/s (of 4,000, 0.13 %) and 5 at 600 m/s (of 2,000, 0.25 %); those ticks took 0.28 to 0.50 ms
+against 0.12 to 0.20 ms. One origin shift of a cluster holding 200 resting bodies took 0.25 to 0.29 ms, all 200 still
+asleep, against M2's planet tick with 200 scattered bodies of 8.4 ms.
+
 ## 9. Unity facts (from the spike)
 
 Unity 6000.6.0f1, PlayMode, batch mode, `Physics.simulationMode = Script`, dt 1/30 s, three runs within 5% of each
