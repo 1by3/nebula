@@ -36,6 +36,14 @@ namespace Nebula
     /// </summary>
     public static class ClientScene
     {
+        /// <summary>
+        /// The render anchor's speed through the frame it stands in, in metres a second, as the fast-motion rule reads it: the
+        /// anchor's frame-local motion each rendered frame over <c>Time.unscaledDeltaTime</c>, smoothed over about a quarter of a
+        /// second. The client folds above <see cref="OriginShiftThreshold"/> / <see cref="FastMotionSeconds"/> (512 m/s by
+        /// default) and holds again below half that. Zero while nothing is measured.
+        /// </summary>
+        public static double AnchorSpeed => _speedFrame != null ? _speed : 0.0;
+
         /// <summary>Why the client folded on its last pose, or <see cref="None"/> while it holds a frame.</summary>
         public enum FoldReason
         {
@@ -392,9 +400,17 @@ namespace Nebula
         private static bool Qualifies(NetworkIdentity e) =>
             e != null && e.transform.parent == null && e.Space == null && !e.IsSceneEntity && !e.IsLocallyPredicted;
 
-        /// <summary>A runtime container Nebula poses with the scope: a box of the scope's own space at the top of the registry's tree.</summary>
-        private static bool Qualifies(Container c) =>
-            c != null && c.FixedParent == null && !c.IsDynamic && c.Space == null && c.transform.parent == ContainerRegistry.RuntimeRoot;
+        /// <summary>
+        /// A runtime container Nebula poses with the scope: a box of the scope's own space at the top, wherever its root
+        /// lives: under the registry's runtime root, or a root of the scope's own scene (<see cref="InstanceScenes"/> moves
+        /// a scope's containers there, out of the registry's tree).
+        /// </summary>
+        private static bool Qualifies(Container c)
+        {
+            if (c == null || c.FixedParent != null || c.IsDynamic || c.Space != null) return false;
+            var parent = c.transform.parent;
+            return parent == null || parent == ContainerRegistry.RuntimeRoot;
+        }
 
         private static Root Add(Transform t, Kind kind, ulong scope, NetworkIdentity entity, Container container, ScopeAnchored anchored, bool scopeSpace = false)
         {
