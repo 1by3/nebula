@@ -281,6 +281,14 @@ public NetworkIdentity Carrier { get; }
 
 Dynamic containers: the entity carrying this container. Null for static ones.
 
+### RiderKey [#riderkey]
+
+```csharp
+public string RiderKey { get; set; } = "";
+```
+
+A carried box whose carrier is not persistent (a planet the game spawns again on every start): the stable key under which what rests in it is saved, and read back when the box is here again with authority (`docs/frame-clusters.md` D34). Empty (the default) takes the key of the chunk grid this box hosts, when it hosts one (`NebulaChunkedWorld.ActivateHostedGrid`), as `"host:" + gridKey`; with neither, what rests in it is saved with its pose only and is not brought back. Set it on every start, before anything in the box is saved, to the same value; a persistent carrier's own key is used instead.
+
 ### CarrierNetId [#carriernetid]
 
 ```csharp

@@ -79,6 +79,22 @@ public const int MaxCarriersPerRestoreLoad = PersistenceHost.MaxCarriersPerLoad;
 
 Most carriers one read of their cargo asks the store for ([`IPersistenceStore.LoadCarried`](/docs/reference/persistence/i-persistence-store#loadcarried)).
 
+### RiderKeyWaitSeconds [#riderkeywaitseconds]
+
+```csharp
+public const float RiderKeyWaitSeconds = 30f;
+```
+
+How long after a carrier that is not persistent spawns its box may still get a rider key (the game hosting a grid in it, or setting [`Container.RiderKey`](/docs/reference/containers/container#riderkey)) for what rests in it to be read back (D34).
+
+### HostedRiderKeyPrefix [#hostedriderkeyprefix]
+
+```csharp
+public const string HostedRiderKeyPrefix = "host:";
+```
+
+The prefix of the rider key a carried box takes from the chunk grid it hosts: `"host:" + gridKey`.
+
 ## Properties
 
 ### Store [#store]
@@ -246,6 +262,14 @@ public NetworkIdentity Restore(PersistedEntityRecord record);
 ```
 
 Instantiate and spawn the entity a record describes, on this worker, with authority. Null when the prefab is unknown to this build or the scene object is not resident. The entity comes back at `record.Epoch + 1`, so anything still holding the old epoch is stale everywhere, and its first checkpoint is taken at the next opportunity rather than on the schedule: once the record carries the new epoch, the store refuses a late save from whoever held the previous life.
+
+### RiderKeyOf [#riderkeyof]
+
+```csharp
+public static string RiderKeyOf(Container box);
+```
+
+The key what rests in a carried box whose carrier is not persistent is saved under (`docs/frame-clusters.md` D34): its [`Container.RiderKey`](/docs/reference/containers/container#riderkey), or [`HostedRiderKeyPrefix`](#hostedriderkeyprefix) and the key of the chunk grid it hosts; empty when it has neither.
 
 ### Plan [#plan]
 

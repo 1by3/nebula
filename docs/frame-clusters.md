@@ -1322,6 +1322,52 @@ still there after the keep, its crate carried along (before: 9,900 km off, in it
 km from its centre, where no claim holds the point: in the frame at once, 0.000 mm off the frame-local point. Where no
 box is: false, and nothing moved.
 
+## 8m. What rests in a planet's frame comes back after a restart (NEB-522)
+
+**What a game found** (Holoverse, after NEB-520). A ship that flew into a planet's frame and came to rest high above
+the planet's hosted ground grid, 11 km and 33 km inside the face and 210 km over the ground, had the planet's carried
+box itself as its container: no hosted chunk is leased up there, so `EnterFrames` answers the frame (`?? space`). Its
+record had an empty `ContainerId`, part id and `CarrierKey`, because a carried box is saved by its carrier's
+persistence key and the planet is not persistent (the game spawns it on every start). After a restart nothing loaded
+it (records come back by container, or with a persistent carrier) and the game had nothing to place it by.
+
+**Not new with clusters.** Persistence is the same on main (`git diff main -- Runtime/Persistence` is empty), and so are
+`EnterFrames` and the entering branch of `Resolve`. The line that decides it is `BuildRecord`'s carried branch: a
+carrier with no `PersistentEntity` saves "its pose only". Scenario 93 loses the ship before the fix with the scope's
+space in clusters and with one origin alike. The ship Holoverse once saw in a space chunk 2.4 km inside the face was put
+there by the old drop-out placement (D33), not kept out of the frame by anything.
+
+**D34 What rests in a carried box whose carrier is not persistent is saved with the box, under a rider key.** The key
+is the box's `Container.RiderKey`, or, when it hosts a chunk grid, `"host:" + gridKey`; the record's `CarrierKey` holds
+it, as it holds a persistent carrier's key. A carrier spawned with authority whose box has a rider key within
+`NebulaPersistence.RiderKeyWaitSeconds` (30 s) of its spawn has what rests in it read back with the carriers due
+(`LoadCarried`) and restored into the box. A carrier handed to another worker brings its riders alive, and the new owner
+saves them under the same key. An entity resting directly in a carried frame also saves its frame-local pose in double,
+in the state blob's `nebula#frame-pose` entry (`PersistentStateCodec.FramePoseEntry`), and the restore writes it
+(`SetFramePose`). The record's float `LocalPosition` alone is a centimetre's grain 234 km from a planet's centre (up to
+7.8 mm off).
+
+- *Why with the carrier:* it is right for anything adrift in any carrier's frame (a station's), it needs no ground
+  chunk under a high ship (a game's sky tier leases none), and it does not change where entering a frame happens. The
+  other two ways, leasing a hosted chunk wherever an entity stands in a frame or leaving it in the space chunk until it
+  is low enough, change what is leased or where a frame begins for every game.
+- *Saves:* additive only. Nothing in the record's fields, the store's columns or the wire changed: a new value in
+  `CarrierKey` and a named entry in the blob. A save written before the fix loads as before (such a record has nothing
+  to load it by, as it never had). An older build skips the blob entry by name, and files a record with a `host:` key
+  as carried (`RestorePlan.SkipCarried`) and waits for a carrier of that key, which never comes, so it does not load
+  that entity (as before) and everything else loads unchanged.
+
+**What a game must do.** Nothing, when the box hosts a chunk grid (a planet's ground). A carrier that hosts none and is
+not persistent sets `RiderKey` to the same value on every start, before anything in its box is saved. To find such an
+entity in a record it loaded (a ship locator), read `CarrierKey` (`NebulaPersistence.HostedRiderKeyPrefix` and the grid
+key for a hosted grid's box) and `PersistentStateCodec.TryReadFramePose(record.State, ...)` for its frame-local pose.
+
+**Measured (scenario 93, `ConformanceParkedInFrameTests`).** A persistent ship parked 234 km from a 490 km planet's
+centre, 11 km inside its face, in the planet's own box: before, saved with no container and no carrier key, and lost
+after a restart, with clusters and with one origin, on one worker and after the planet was handed to a second; after,
+saved under `host:` and the grid's key with its frame-local pose, and back after the restart in the planet's box (under
+its new container id) 0.0000 mm from its frame-local position and turned 0.0000 degrees, in all four cases.
+
 ## 9. Unity facts (from the spike)
 
 Unity 6000.6.0f1, PlayMode, batch mode, `Physics.simulationMode = Script`, dt 1/30 s, three runs within 5% of each

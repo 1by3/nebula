@@ -61,7 +61,11 @@ That means a persistent door keeps its open state through a worker failure, and 
 
 An entity inside a [dynamic container](/docs/guides/dynamic-containers) is saved against its carrier, not against a static container. Its record stores `CarrierKey` — the persistence key of the carrier — and its pose in the carrier's local space.
 
-For this to work the carrier itself must carry a `PersistentEntity`. When it does, the pair comes back together: restoring or spawning the carrier on a worker with authority loads everything saved inside it. When it does not, Nebula logs a debug line and saves only the carried entity's pose, and the container's records are never restored automatically.
+For this to work the carrier must be named the same way on every start. A carrier with a `PersistentEntity` is named by its key, and the pair comes back together: restoring or spawning the carrier on a worker with authority loads everything saved inside it.
+
+A carrier the game spawns again on every start, such as a planet, has no persistence key. Its box is named by its rider key instead. A box that hosts a chunk grid, such as a planet's ground, takes `"host:"` plus the grid's key, and you don't have to do anything. For any other box, set `Container.RiderKey` to the same value on every start, before anything in the box is saved. What rests in the box is then saved under that key, and it comes back when the carrier spawns again with authority, if the box has its rider key within 30 seconds of the spawn. With neither a persistent carrier nor a rider key, Nebula logs a debug line and saves only the carried entity's pose, and the record is never restored automatically.
+
+An entity resting directly in a carrier's physics frame, such as a ship parked high over a planet, also saves its frame-local position in double precision, so it comes back exactly where it stood even 200 km from the frame's center. To place such a record yourself, read `record.CarrierKey` and `PersistentStateCodec.TryReadFramePose(record.State, out position, out rotation)`.
 
 Carriers that spawn in the same frame are read together, the same way containers are: one request asks for what up to 256 carriers hold, and a worker has at most two of these requests waiting at a time. A container restore that brings back a hangar full of vehicles therefore costs one request for their cargo rather than one per vehicle. The cargo comes back a frame after its carrier spawns. If the carrier despawns before the answer arrives, its cargo is not restored from that answer.
 

@@ -37,6 +37,14 @@ public const string BehaviourStateSuffix = "#state";
 
 Suffix of the entry holding a behaviour's own [`NetworkBehaviour.WritePersistentState`](/docs/reference/core/network-behaviour#writepersistentstate) bytes.
 
+### FramePoseEntry [#frameposeentry]
+
+```csharp
+public const string FramePoseEntry = "nebula#frame-pose";
+```
+
+The entry Nebula itself writes for an entity resting directly in a carried box with a physics frame of its own: its frame-local position in double and its frame-local rotation (`docs/frame-clusters.md` D34). The record's [`PersistedEntityRecord.LocalPosition`](/docs/reference/persistence/persisted-entity-record#localposition) is a float, a centimetre's grain 200 km from a planet's centre; this puts it back exactly. A build that does not know the entry skips it, as it skips any name it does not have.
+
 ## Methods
 
 ### StateNameOf [#statenameof]
@@ -55,6 +63,22 @@ public static byte[] Write(NetworkIdentity identity);
 ```
 
 Write `identity`'s persistent state. Also clears the per-variable dirty flags: what is in the blob has been captured, whatever the store then does with the record.
+
+### TryReadFramePose [#tryreadframepose]
+
+```csharp
+public static bool TryReadFramePose(byte[] state, out Double3 position, out Quaternion rotation);
+```
+
+The frame-local pose a record's blob carries in [`FramePoseEntry`](#frameposeentry), if it carries one: where an entity saved resting directly in a carried frame stands in that frame, in double, for a game placing a record it loaded (its [`PersistedEntityRecord.CarrierKey`](/docs/reference/persistence/persisted-entity-record#carrierkey) names the carrier).
+
+| Parameter | Description |
+| --- | --- |
+| `state` | The record's [`PersistedEntityRecord.State`](/docs/reference/persistence/persisted-entity-record#state). |
+| `position` | The frame-local position. |
+| `rotation` | The frame-local rotation. |
+
+**Returns:** Whether the blob carries the entry.
 
 ### Read [#read]
 
