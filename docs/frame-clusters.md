@@ -1115,8 +1115,9 @@ synced and re-culled the planet's whole hierarchy each frame. D31 turns the prob
 stands in stays still and the rest of the world turns about it.
 
 **D31 A rendering client holds one frame at its simulation pose for good, and the scene is that frame's simulation
-space.** Decided with the operator's answer to HVR-2250 (option b: scope roots posed persistently, a marker for the
-game's own objects, an unmarked root warned about once and otherwise left as it was).
+space.** Jesse, 2026-12-09: approved (HVR-2250, option 1: hold the planet still and turn the sky about it). Agent,
+2026-12-08: within that model, scope roots are posed persistently, the game's own objects take a marker, and an
+unmarked root is warned about once and otherwise left as it was.
 
 - *The held frame H.* Of the frames in the render anchor's chain (the frame whose root it is under, that frame's
   carrier's frame, and so on), the one with the most transforms under its root (`hierarchyCount`); the one held keeps
