@@ -1388,6 +1388,44 @@ after a restart, with clusters and with one origin, on one worker and after the 
 saved under `host:` and the grid's key with its frame-local pose, and back after the restart in the planet's box (under
 its new container id) 0.0000 mm from its frame-local position and turned 0.0000 degrees, in all four cases.
 
+## 8n. A drop-out's landing chunk, and where a game moves its origin (NEB-524)
+
+**What a game found** (Holoverse, M6 traces `fixb_dropc_1` and `fixa_dropc_1`). A ship dropping out of a warp 51,000 km
+away was drawn 216 km off for one frame: the landing chunk stood (3, 29, 44) × 4,096 m from where it is, whole
+multiples of the scope's reach, and the camera jumped 216,144 m. Two faults met there.
+
+**D35 A root grid's chunk row carries the chunk's true absolute centre.** The allocator built a root chunk's row from
+the chunk's box in simulation space (`grid.BoundsOf`) taken back to absolute by position (`RootPlacement`,
+`ToAbsolutePrecise`). In a scope a worker simulates in clusters, that box stands about its own cluster's origin, and
+the conversion back picks the cluster whose claim lies nearest the point in simulation space, which can be another
+cluster: the row's centre came out whole cluster offsets off (cluster origins are whole cells of the reach apart). Every
+process that registers the chunk from its row (a client, the first frame it draws it) put it there. The row is now
+`RuntimeGrid.PlacementOf(coord)`, the centre in double from the coordinate (`RuntimeGridAllocator.RowPlacement`), the
+same placement a hosted grid's rows already used. Nothing on the wire or in a save changed; a row written before the
+fix keeps its centre until the chunk is retired.
+
+**D36 `NebulaClient.StateApplied`: the point where a game that owns a scope's origin moves it.** The client raises it
+once a frame after the frame's state is applied (poll, correction replay, remote interpolation, the local scope
+followed) and before anything is posed for drawing (`PhysicsFrames.PoseForRender`, `ClientScene`, the scope-anchored
+roots). A game's origin rule run from its own `Update` ordered before the client's (Holoverse's `SpaceOrigin` at -900)
+reads the positions the last frame left, so on the frame a far placement arrives it has not moved yet and the frame is
+drawn about the old origin. In the handler a game may read state and shift origins (`RuntimeGrid.ShiftOrigin`,
+`KeepOriginNear`); it must not spawn, despawn, send or change ownership. A handler that throws is logged and the frame
+goes on.
+
+- *Why a hook and not Nebula's own rule:* `RuntimeGrid.KeepOriginNear` is Nebula's policy and could run here by itself,
+  but a large-world game's rule is its own (Holoverse keeps the origin by the ship's absolute position in double, with
+  its own hysteresis), so the game keeps the rule and Nebula gives it the moment. Moving the game's existing call into
+  the handler is the whole migration.
+
+**Measured.** Scenario 94 (a), `ConformanceScopeClusterTests.AChunkRowBesideAFarClusterCarriesItsTrueAbsoluteCentre`:
+the rows of 4,394 chunks within six cells of two clusters 11,000 km apart, and of a place only reserved (as a
+drop-out's), against their true centres: before, 1,404 and 1,709 rows off, by up to 11,421,860 m and 1,003,725,902 m;
+after, 0 off. Scenario 94 (b), `ConformanceClientStateAppliedTests`, a real client frame loop: a ship arriving
+51,000 km out with the game's rule in `StateApplied` is drawn 0.015 mm from truth and 1.3 km from the scene's origin
+from its first frame, one shift; with the rule in an `Update` before the client's, the first frame is drawn
+52,387,656 m out and 1,686 mm off, the next 0.015 mm.
+
 ## 9. Unity facts (from the spike)
 
 Unity 6000.6.0f1, PlayMode, batch mode, `Physics.simulationMode = Script`, dt 1/30 s, three runs within 5% of each
