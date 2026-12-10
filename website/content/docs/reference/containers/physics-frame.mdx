@@ -29,7 +29,15 @@ The clusters the frame is simulated in (`docs/frame-clusters.md`): one on a clie
 public double FarthestSimulated { get; }
 ```
 
-Worker: how far from Unity's origin, in metres, the farthest body this worker simulates in the frame stood in its cluster's simulation space at the last cluster pass (the authoritative entities among and in its clusters' members). What a body's float precision follows: 0.12 mm of spacing to 2 km, 0.5 mm to 8 km, 4 mm at 50 km. `docs/frame-clusters.md` D37 says what Nebula holds it to; a game can show it in a dev command. 0 on a client and before the first pass.
+Worker: how far from Unity's origin, in metres, the farthest body this worker simulates in the frame stood in its cluster's simulation space at the last cluster pass (the authoritative entities among and in its clusters' members). What a body's float precision follows: 0.12 mm of spacing to 2 km, 0.5 mm to 8 km, 4 mm at 50 km. See also [`FarthestInAnchor`](#farthestinanchor). `docs/frame-clusters.md` D37 says what Nebula holds it to; a game can show it in a dev command. 0 on a client and before the first pass.
+
+### FarthestInAnchor [#farthestinanchor]
+
+```csharp
+public double FarthestInAnchor { get; }
+```
+
+Worker: [`FarthestSimulated`](#farthestsimulated) for the frame's cluster that simulates the most (with one cluster, that one), which Nebula keeps within [`PhysicsFrames.OriginShiftThreshold`](/docs/reference/containers/physics-frames#originshiftthreshold) plus half the extent of what it simulates of Unity's origin (`docs/frame-clusters.md` D42). The other clusters sit at their places in the layout, a few lattice cells out. 0 on a client and before the first pass.
 
 ### ClusterReach [#clusterreach]
 

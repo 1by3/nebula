@@ -1442,9 +1442,11 @@ cluster's simulation space no farther from Unity's origin than:
 
 - with one cluster: `OriginShiftThreshold` plus half the extent of what the cluster simulates (D19: the origin follows
   the centre of the box around it; D5: a cluster is never cut, so a chain's ends are that far out);
-- with several: the same, plus the distance of its cluster's place in the layout. The cluster that simulates the most
-  keeps the middle (D41); any other sits at most `ClaimSlack` (`OriginShiftThreshold` in lattice cells, at least one)
-  beyond the free place nearest Unity's origin that would hold its claim, two lattice cells out in a frame of two.
+- with several, for the cluster that simulates the most (the anchor, D42): the same, always, plus what its bodies
+  moved since the last cluster pass (its origin follows at each pass, every `ClusterPassTicks`);
+- with several, for any other: the same, plus the distance of its cluster's place in the layout: at most `ClaimSlack`
+  (`OriginShiftThreshold` in lattice cells, at least one) beyond the free place nearest Unity's origin that would hold
+  its claim, two lattice cells out in a frame of two, a few cells out in a frame of many (the table under D42).
 
 That is what scenario 95 asserts for every body every tick. The bound is not a flat 2,048 m, for two reasons, and both
 are design: a frame of several clusters lays them side by side in simulation space so a distance test across clusters
@@ -1479,7 +1481,8 @@ about the new origin is free and no farther out, the origin moves and the claim 
 room it stays where the layout put it (D37's bound).
 
 **D41 The cluster that simulates the most is laid out first.** `FitClaims` lays clusters out by simulated entities,
-then collider GameObjects (D11): a town takes the middle before a ship with a trail of chunks.
+then collider GameObjects (D11): a town takes the middle before a ship with a trail of chunks. D42 makes that hold
+after the first layout too.
 
 **Travelling clusters.** A lone entity takes its cluster with it (D15, unchanged). A cluster that travels with other
 members (a ship and the chunks leased under it) refits as its cells change; the first refit that would put its claim
@@ -1496,6 +1499,76 @@ or an origin that weighs where most bodies are rather than the box's centre; nei
 **Clients and scope clusters.** Nothing a client is told changes: a client keeps one cluster and no claims (§8b), and
 cluster origins are a worker's simulation space, which never goes on the wire (D24). Scenarios 91 and 94 pass
 unchanged. A scope's clusters (D21 to D27) keep their own rule, D23's `RecentreDistance` (8,192 m), unchanged here.
+
+**What a game found next** (Holoverse, M6 recordings `e8`, after D37 to D41). The merge and the split behaved, but on
+a ship's second approach the town's cluster origin walked away from the town, twice, by whole lattice cells (3,072 m
+and then 6,144 m), while the cluster held only the resting town, and stayed there: the town was simulated 10.7 km from
+Unity's origin through the next merge and split and at rest afterwards. The cause was the layout, not the bounds:
+`Bounds` reads member-container entities at `transform.position`, which is right, as a worker's cluster root is at the
+identity in every scene mode and a claim's place is carried by `MemberOrigin`, not by the root. What moved the town
+was its claim: when the approaching ship's cluster grew into the town's claim, `Evict` let the side with more collider
+GameObjects (the ship and its chunks) take the room, and the town, with no claim, was placed again at the nearest free
+place, a cell or two out, an origin shift by whole cells. D40 could not bring it back while the middle was held, and
+D37's slack let it stay. Scenario 95 had one pass in a frame of two clusters, where the ship's claim never grew into
+the town's, and no check that an origin stays put while nothing in its cluster moves.
+
+**D42 The cluster that simulates the most holds the middle (the anchor).** On a worker, in a frame with claims, the
+cluster that simulates the most entities (`SimulatedOf`: its authoritative member entities and the authoritative
+entities standing in its member containers) is the frame's anchor (`PhysicsFrame.Anchor`). It keeps the role until
+another cluster simulates strictly more; with none, the first such cluster in the frame's order.
+
+- Its claim is always the box its cells need where its members are (`FitClaim`), about an origin that follows what it
+  simulates by D19's rule at each pass (`FollowAnchor`), as one cluster's does. The layout never places it (no
+  `Place`, no `Drifted`, no first-claim search), and nothing evicts it.
+- Whoever stands in its way loses its claim and is laid out again at the nearest free place (`TakeClaim`), one origin
+  shift of its members.
+- Any other eviction goes by simulated entities, then collider GameObjects (D41, D11), as merges and splits do (D38,
+  D39); it went by colliders alone.
+- *When the anchor changes* (another cluster comes to simulate strictly more, say a ship with ten players beside a
+  town of three crates): the new anchor's origin follows its bodies to the middle at the next pass, and the old one,
+  in its way, is placed at the nearest free place. Two origin shifts, once; ties never switch it.
+- *Cost:* counting each cluster's simulated entities at each pass (a walk over its members, as `CountAuthoritative`
+  already does); an eviction or an anchor change is one origin shift of the cluster that moves.
+
+So the promise is plain: **the cluster that simulates the most stays within `OriginShiftThreshold` plus half the extent
+of what it simulates of Unity's origin, always** (plus what its bodies moved since the last pass, a few hundred metres
+for a ship at 1,000 m/s); the others sit at their places in the layout. `PhysicsFrame.FarthestInAnchor` reads the
+anchor's farthest body, the number to check against that promise; `FarthestSimulated` reads every cluster's.
+
+**What the layout gives the other clusters** (explicit measure in `ConformanceClusterOriginTests`, reach 3,072 m, both
+scene modes alike): a town of three crates (the anchor) and one-crate yards 12 km apart in the frame, at rest.
+
+| Clusters in the frame | Town (anchor) from Unity's origin | Yards: nearest / median / farthest |
+|---|---|---|
+| 4 | 3 m | 6,700 / 9,343 / 9,669 m |
+| 20 | 3 m | 6,700 / 10,142 / 12,467 m |
+| 200 | 3 m | 6,700 / 19,554 / 24,679 m |
+
+A one-cell cluster's claim is two lattice cells a side, and places fill outward by distance, so the nearest a small
+cluster's box centre can be beside the anchor's box is two cells (6,144 m), and its members stand anywhere in their
+cell, up to 2,660 m (half a cell's diagonal) from that centre: a far one-cell cluster in a frame of four is 6.1 to
+about 11 km out by construction, so a game's 9,921 m is expected. Nearer needs claims padded about the members'
+positions rather than their frame cells (D12's lattice), which this change does not do.
+
+**Measured** (scenario 96, `ConformanceClusterOriginTests.ATownKeepsTheMiddleThroughThreePassesInAFrameOfFourClusters`,
+both scene modes):
+
+| | Before | After |
+|---|---|---|
+| Town from Unity's origin at the drop-out (four clusters and the ship) | 2,234 m | 3 m |
+| Town, worst against D42's bound, any tick it simulates the most | +7,598 m (9,649 m out) | under it by 119 m or more |
+| Town's origin moves while nothing in its cluster moved | 6 | 0 |
+| Town after each split, at rest | 7,849 / 9,647 / 3 m | 3 / 3 / 3 m |
+| Resting crates woken | 0 | 0 |
+
+While the ship is in the town's cluster, the cluster's origin follows the box around both (D19, D5), so the town sits
+up to half that box out and a resting crate's float pose rounds by up to 0.24 mm as the origin moves out with a
+leaving ship; at the split the town's cluster re-centres on it (D39). A ship's farthest from Unity's origin on the tick
+before it splits away is `OriginShiftThreshold` plus half its cluster's length: 7.2 to 8.5 km measured here (the
+cluster 9.2 to 10.2 km long at a split at two empty cells), more along a chain of leased chunks (D5). Clients are
+unchanged; scenario 91's second-camera check now scales its float bound by the mast's distance in the frame from the
+lead camera as well as in the scene, since D42 put the mast's cluster nearer the scene's origin (932 m, was 3,893 m)
+with the same 1.118 mm of rounding.
 
 **Measured** (scenario 95, `ConformanceClusterOriginTests`, both scene modes; a planet frame, reach 3,072 m; a town
 of three resting crates; a ship dropping in 50 km away at 1,000 m/s, leasing a chunk with six colliders under it every
