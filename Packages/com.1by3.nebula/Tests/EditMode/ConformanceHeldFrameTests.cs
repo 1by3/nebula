@@ -577,8 +577,11 @@ namespace Nebula.Tests
             double hullDistance = Length(Double3.From(hull.position));
             TestContext.WriteLine($"[held] second cameras: the mast {mastDistance:0} m from the scene's origin sees {worstMast * 1000:0.000} mm off, " +
                 $"the hull {hullDistance:0} m away {worstHull * 1000:0.000} mm off");
-            // A float's spacing at the camera's distance, a few times over for the sums Unity composes.
-            Assert.That(worstMast, Is.LessThan(4e-7 * mastDistance + 1e-4), "the mast camera sees the post where it is, to a float at its distance");
+            // A float's spacing at the camera's distance, a few times over for the sums Unity composes: its distance in the
+            // scene, or in the frame from the lead camera, whichever is larger (the scene distance follows where the worker's
+            // claim layout put the mast's cluster, D42, while the rounding was the same, 1.118 mm, at 3,893 m and at 932 m).
+            double mastScale = Math.Max(mastDistance, Length(mastLocal - ground));
+            Assert.That(worstMast, Is.LessThan(4e-7 * mastScale + 1e-4), "the mast camera sees the post where it is, to a float at its distance");
             Assert.That(worstHull, Is.LessThan(4e-7 * hullDistance + 1e-4), "so does the hull camera");
         }
 

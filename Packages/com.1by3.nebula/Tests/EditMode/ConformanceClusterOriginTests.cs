@@ -240,7 +240,7 @@ namespace Nebula.Tests
                 hi = Vector3.Max(hi, e.transform.position);
             }
             double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * 0.5;
-            if (Frame.ClaimUnit > 0.0 && cluster != Frame.Clusters[0]) bound += (2.0 + PhysicsFrames.ClaimSlack(Frame)) * Frame.ClaimUnit;
+            if (Frame.ClaimUnit > 0.0 && cluster != Frame.Anchor) bound += (2.0 + PhysicsFrames.ClaimSlack(Frame)) * Frame.ClaimUnit;
             double over = body.transform.position.magnitude - bound;
             if (over > p.WorstOver) { p.WorstOver = over; p.WorstOverAt = $"{body.name} at tick {p.Ticks}, bound {bound:0} m"; }
         }
@@ -284,6 +284,234 @@ namespace Nebula.Tests
             Assert.That(split.TownFarthest, Is.LessThan(PhysicsFrames.OriginShiftThreshold), "the town, alone again, within OriginShiftThreshold of Unity's origin");
             Assert.That(merge.TownFarthest, Is.LessThan(PhysicsFrames.OriginShiftThreshold), "and with the ship resting beside it");
             Assert.That(Frame.FarthestSimulated, Is.EqualTo(Math.Max(split.ShipFarthest, split.TownFarthest)).Within(Reach), "the runtime counter reads the same");
+        }
+
+        // ------------------------------------------------------------------------------------ scenario 96
+
+        /// <summary>What scenario 96 measured over one leg.</summary>
+        private sealed class Leg
+        {
+            public string Name;
+            public int Ticks, Woken, OriginMovesAtRest;
+            public double TownFarthest, ShipFarthest, ShipExtent, ShipMerged, MergedExtent, WorstOver = double.MinValue, CrateStep;
+            public string WorstOverAt, OriginMoveAt;
+            public override string ToString() =>
+                $"{Name}: {Ticks} ticks, town at most {TownFarthest:0} m from Unity's origin, worst against the bound {WorstOver:0} m ({WorstOverAt}), " +
+                $"town origin moved {OriginMovesAtRest} times while nothing in its cluster moved ({OriginMoveAt}), worst crate step {CrateStep * 1000:0.0000} mm, woken {Woken}, " +
+                $"ship at most {ShipFarthest:0} m from Unity's origin (its cluster then {ShipExtent:0} m across), {ShipMerged:0} m while in the town's cluster ({MergedExtent:0} m across)";
+        }
+
+        /// <summary>
+        /// One leg of scenario 96: the ship cruises at <paramref name="velocity"/> until its frame position passes
+        /// <paramref name="until"/> along the velocity (or rests <paramref name="rest"/> ticks). Every tick: while the town's
+        /// cluster simulates the most of the frame's clusters (D41), each town crate stands within
+        /// <see cref="PhysicsFrames.OriginShiftThreshold"/> plus half the extent of what that cluster simulates of Unity's
+        /// origin (plus what the ship moved since the last cluster pass, when it is in the town's cluster); and while the town's cluster holds only the resting town, now and the tick before, its origin does not move.
+        /// </summary>
+        private Leg Pass(Flight f, List<NetworkIdentity> others, string name, Vector3 velocity, Vector3 until, int rest = 0)
+        {
+            var leg = new Leg { Name = name };
+            var cruise = f.Ship.GetComponent<Cruise>();
+            var direction = velocity.normalized;
+            FrameCluster lastCluster = null;
+            Double3 lastOrigin = default;
+            bool lastAlone = false;
+            while (true)
+            {
+                var at = f.Ship.FramePosition;
+                double ahead = velocity == Vector3.zero ? 0.0
+                    : (until.x - at.X) * direction.x + (until.y - at.Y) * direction.y + (until.z - at.Z) * direction.z;
+                bool moving = ahead > 0.0;
+                if (!moving && leg.Ticks >= rest) break;
+                cruise.Velocity = moving ? velocity : Vector3.zero;
+                if (moving) KeepTrailAt(at);
+                W1.Tick(_tick++);
+                leg.Ticks++;
+                Assert.Less(leg.Ticks, 200_000, "the leg ends");
+                var town = Frame.ClusterOf(f.Crates[0]);
+                bool shipIn = Frame.ClusterOf(f.Ship) == town;
+                double shipAt = f.Ship.transform.position.magnitude;
+                if (shipAt > leg.ShipFarthest)
+                {
+                    leg.ShipFarthest = shipAt;
+                    leg.ShipExtent = shipIn ? Frame.LargestExtent : 0.0;
+                }
+                if (shipIn && shipAt > leg.ShipMerged)
+                {
+                    leg.ShipMerged = shipAt;
+                    leg.MergedExtent = Frame.LargestExtent;
+                }
+                // The town's cluster simulates the most: the crates (and the ship when merged) against any other cluster's.
+                int townCount = f.Crates.Count + (shipIn ? 1 : 0), most = 0;
+                foreach (var c in Frame.Clusters)
+                {
+                    if (c == town) continue;
+                    int n = Frame.ClusterOf(f.Ship) == c ? 1 : 0;
+                    foreach (var o in others) if (Frame.ClusterOf(o) == c) n++;
+                    most = Math.Max(most, n);
+                }
+                if (townCount > most)
+                {
+                    var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+                    var hi = -lo;
+                    foreach (var e in f.Crates) { lo = Vector3.Min(lo, e.transform.position); hi = Vector3.Max(hi, e.transform.position); }
+                    if (shipIn) { lo = Vector3.Min(lo, f.Ship.transform.position); hi = Vector3.Max(hi, f.Ship.transform.position); }
+                    // The origin follows at each pass (D19): plus what the ship has moved since the last one.
+                    double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * 0.5
+                                   + (shipIn ? velocity.magnitude * PhysicsFrames.ClusterPassTicks / NetworkTime.SecondsToTicks(1.0) : 0.0);
+                    foreach (var e in f.Crates)
+                    {
+                        double d = e.transform.position.magnitude;
+                        leg.TownFarthest = Math.Max(leg.TownFarthest, d);
+                        if (d - bound > leg.WorstOver) { leg.WorstOver = d - bound; leg.WorstOverAt = $"tick {leg.Ticks}, {d:0} m against {bound:0} m, {Frame.Clusters.Count} clusters"; }
+                    }
+                }
+                // Nothing in the town's cluster moved: its origin stays.
+                bool alone = !shipIn;
+                if (alone && lastAlone && town == lastCluster && town.MemberOrigin != lastOrigin)
+                {
+                    leg.OriginMovesAtRest++;
+                    leg.OriginMoveAt ??= $"tick {leg.Ticks}: {lastOrigin} to {town.MemberOrigin}";
+                }
+                lastCluster = town;
+                lastOrigin = town.MemberOrigin;
+                lastAlone = alone;
+                for (int i = 0; i < f.Crates.Count; i++)
+                {
+                    var now = Physical(f.Crates[i]);
+                    leg.CrateStep = Math.Max(leg.CrateStep, Distance(now, f.Last[i]));
+                    f.Last[i] = now;
+                    bool asleep = f.Crates[i].GetComponent<Rigidbody>().IsSleeping();
+                    if (f.Slept[i] && !asleep) leg.Woken++;
+                    f.Slept[i] = asleep;
+                }
+            }
+            cruise.Velocity = Vector3.zero;
+            Debug.Log($"[cluster-origin] {_mode}: {leg}; clusters {Frame.Clusters.Count}, FarthestSimulated {Frame.FarthestSimulated:0} m");
+            return leg;
+        }
+
+        /// <summary>Half the spacing of floats at <paramref name="d"/> metres from Unity's origin.</summary>
+        private static double HalfSpacing(double d) => d < 1.0 ? 1e-7 : Math.Pow(2.0, Math.Floor(Math.Log(d, 2.0)) - 24.0);
+
+        /// <summary><see cref="KeepTrail"/> for a ship anywhere on the planet's top: the chunks under it and around, off the town's.</summary>
+        private void KeepTrailAt(Double3 at)
+        {
+            int ax = (int)Math.Round(at.X / Reach), az = (int)Math.Round(at.Z / Reach);
+            for (int x = ax - 1; x <= ax + 1; x++)
+                for (int z = az - 1; z <= az + 1; z++)
+                {
+                    if (Math.Abs(x) <= 1 && Math.Abs(z) <= 1) continue; // the town's own ground
+                    int key = x * 100_003 + z;
+                    if (_trail.ContainsKey(key)) continue;
+                    _trail[key] = Chunk(new Vector3(x * Reach, Top, z * Reach), 6);
+                }
+            foreach (var key in new List<int>(_trail.Keys))
+            {
+                var chunk = _trail[key];
+                var c = chunk.transform.localPosition;
+                if (Math.Abs(c.x - at.X) <= 2.0 * Reach && Math.Abs(c.z - at.Z) <= 2.0 * Reach) continue;
+                _trail.Remove(key);
+                ContainerRegistry.UnregisterRuntime(chunk.RuntimeId);
+                if (chunk != null) Object.DestroyImmediate(chunk.gameObject);
+            }
+        }
+
+        /// <summary>
+        /// Conformance scenario 96 (<c>docs/frame-clusters.md</c> 8o, D37, NEB-525 follow-up): a town resting in the middle
+        /// of a frame of four clusters (three far yards with a crate each) keeps its origin while a ship with a trail of
+        /// chunks comes to it, merges, leaves and splits, three times, from different sides. Scenario 95 made one pass in a
+        /// frame of two.
+        /// </summary>
+        [Test]
+        public void ATownKeepsTheMiddleThroughThreePassesInAFrameOfFourClusters()
+        {
+            _trail.Clear();
+            var home = Chunk(new Vector3(0f, Top, 0f), 1);
+            var f = new Flight();
+            for (int i = 0; i < 3; i++) f.Crates.Add(ConformanceFrameBodiesTests.SpawnIn(W1, _cratePrefab, home, new Vector3(i * 3f - 3f, 0.5f, 0.2f)));
+            var others = new List<NetworkIdentity>();
+            foreach (var yard in new[] { new Vector3(-60_000f, Top, 0f), new Vector3(0f, Top, 60_000f), new Vector3(0f, Top, -60_000f) })
+                others.Add(ConformanceFrameBodiesTests.SpawnIn(W1, _cratePrefab, Chunk(yard, 2), new Vector3(0f, 0.5f, 0f)));
+            for (int i = 0; i < NetworkTime.SecondsToTicks(3.0); i++) W1.Tick(_tick++);
+            Assume.That(Frame.Clusters.Count, Is.EqualTo(4), "the town and three yards, four clusters");
+            f.Last = new Double3[f.Crates.Count];
+            f.Slept = new bool[f.Crates.Count];
+            for (int i = 0; i < f.Crates.Count; i++)
+            {
+                f.Last[i] = Physical(f.Crates[i]);
+                f.Slept[i] = f.Crates[i].GetComponent<Rigidbody>().IsSleeping();
+                Assume.That(f.Slept[i], Is.True, "the town's crates rest and sleep");
+            }
+            KeepTrailAt(new Double3(30_000.0, Top, 0.0));
+            f.Ship = ConformanceFrameBodiesTests.SpawnIn(W1, _shipPrefab, _planet.Carried, new Vector3(30_000f, Top + 150f, 0f));
+            var legs = new List<Leg>();
+            int merges = 0, splits = 0;
+            // Three passes: from the east, the north-east and the south, each to rest beside the town and away again.
+            var ways = new[] { new Vector3(1f, 0f, 0f), new Vector3(0.7071f, 0f, 0.7071f), new Vector3(0f, 0f, -1f) };
+            var beside = new Vector3(400f, Top + 150f, 0f);
+            for (int pass = 0; pass < ways.Length; pass++)
+            {
+                var away = beside + ways[pass] * 25_000f;
+                if (pass > 0)
+                {
+                    // Round to the next pass's side, far from the town (still split off).
+                    legs.Add(Pass(f, others, $"pass {pass + 1}: round to its side", (away - f.Ship.FramePosition.ToVector3()).normalized * 1000f, away));
+                }
+                else legs.Add(Pass(f, others, "drop-out", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(1.0)));
+                legs.Add(Pass(f, others, $"pass {pass + 1}: approach", (beside - away).normalized * 1000f, beside));
+                legs.Add(Pass(f, others, $"pass {pass + 1}: merge and rest", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(3.0)));
+                if (Frame.ClusterOf(f.Ship) == Frame.ClusterOf(f.Crates[0])) merges++;
+                legs.Add(Pass(f, others, $"pass {pass + 1}: leave", (away - beside).normalized * 1000f, away));
+                legs.Add(Pass(f, others, $"pass {pass + 1}: split and rest", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(3.0)));
+                if (Frame.ClusterOf(f.Ship) != Frame.ClusterOf(f.Crates[0])) splits++;
+            }
+            Assert.AreEqual(3, merges, "the ship merged into the town's cluster each pass");
+            Assert.AreEqual(3, splits, "and split off each time");
+            Assert.AreEqual(Frame.ClusterOf(f.Crates[0]), Frame.Anchor, "the town holds the middle");
+            Assert.That(Frame.FarthestInAnchor, Is.LessThan(PhysicsFrames.OriginShiftThreshold), "the runtime counter for the cluster that simulates the most");
+            foreach (var leg in legs)
+            {
+                Assert.That(leg.WorstOver, Is.LessThanOrEqualTo(0.0), $"{leg.Name}: the town, simulating the most, within OriginShiftThreshold plus half its cluster's extent of Unity's origin every tick ({leg.WorstOverAt})");
+                Assert.AreEqual(0, leg.OriginMovesAtRest, $"{leg.Name}: the town's origin does not move while nothing in its cluster moves ({leg.OriginMoveAt})");
+                // A shift moves a resting body only by the rounding of its new float pose: half a float's spacing where it stands.
+                Assert.That(leg.CrateStep, Is.LessThanOrEqualTo(HalfSpacing(leg.TownFarthest)), $"{leg.Name}: no resting crate stepped more than its pose's float rounding");
+                Assert.AreEqual(0, leg.Woken, $"{leg.Name}: no resting crate woke");
+            }
+        }
+
+        /// <summary>
+        /// What the layout gives a frame of many small clusters (D42, D12): a town of three crates and 3, 19 or 199 yards
+        /// of one crate each, 12 km apart, at rest. How far from Unity's origin the town's and the yards' crates stand.
+        /// </summary>
+        [Test, Explicit("a measure, not a check")]
+        public void HowFarSmallClustersSitInFramesOfFourTwentyAndTwoHundred()
+        {
+            var home = Chunk(new Vector3(0f, Top, 0f), 1);
+            var town = new List<NetworkIdentity>();
+            for (int i = 0; i < 3; i++) town.Add(ConformanceFrameBodiesTests.SpawnIn(W1, _cratePrefab, home, new Vector3(i * 3f - 3f, 0.5f, 0.2f)));
+            var yards = new List<NetworkIdentity>();
+            int next = 0;
+            foreach (int clusters in new[] { 4, 20, 200 })
+            {
+                while (yards.Count < clusters - 1)
+                {
+                    // A 16 x 16 grid 12 km apart about the town, skipping its spot; each yard at another place in its cell.
+                    int gx = next % 16 - 8, gz = next / 16 - 8;
+                    next++;
+                    if (gx == 0 && gz == 0) continue;
+                    var at = new Vector3(gx * 12_288f + (next * 389 % 3072), Top, gz * 12_288f + (next * 761 % 3072));
+                    yards.Add(ConformanceFrameBodiesTests.SpawnIn(W1, _cratePrefab, Chunk(at, 1), new Vector3(0f, 0.5f, 0f)));
+                }
+                for (int i = 0; i < 90; i++) W1.Tick(_tick++);
+                double townFar = 0;
+                foreach (var e in town) townFar = Math.Max(townFar, e.transform.position.magnitude);
+                var far = new List<double>();
+                foreach (var e in yards) far.Add(e.transform.position.magnitude);
+                far.Sort();
+                Debug.Log($"[cluster-origin] layout {_mode}: {Frame.Clusters.Count} clusters; town {townFar:0} m from Unity's origin (FarthestInAnchor {Frame.FarthestInAnchor:0} m, anchor is the town: {Frame.Anchor == Frame.ClusterOf(town[0])}); " +
+                          $"yards nearest {far[0]:0} m, median {far[far.Count / 2]:0} m, farthest {far[far.Count - 1]:0} m; FarthestSimulated {Frame.FarthestSimulated:0} m");
+            }
         }
 
         // ------------------------------------------------------------------------------------ cost (explicit)
