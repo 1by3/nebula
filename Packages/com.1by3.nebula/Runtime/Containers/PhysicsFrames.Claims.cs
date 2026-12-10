@@ -607,11 +607,15 @@ namespace Nebula
         {
             if (frame.ClaimUnit <= 0.0) return;
             var clusters = frame.Clusters;
+            // The anchor first: its claim is where its members are, whoever stood there (D42).
+            var anchor = ChooseAnchor(frame);
+            if (anchor != null) FitClaim(frame, anchor);
             _toFit.Clear();
             _toFitWeight.Clear();
             for (int i = 0; i < clusters.Count; i++)
             {
                 var c = clusters[i];
+                if (c == anchor) continue;
                 if (!NeedOf(frame, c, out var cLo, out var cHi, out var nLo, out var nHi))
                 {
                     DropClaim(frame, c);
@@ -686,6 +690,95 @@ namespace Nebula
         /// <summary>How many times a claimed cluster's origin followed what it simulates (D40; tests and profiling).</summary>
         internal static long FollowedInClaims;
 
+        // ---- the anchor (docs/frame-clusters.md D42)
+
+        /// <summary>
+        /// The frame's anchor, chosen again: the cluster with members that simulates the most entities on this worker. The
+        /// one that has the role keeps it until another simulates strictly more; with none, the first such cluster in the
+        /// frame's order. Null when no cluster has members.
+        /// </summary>
+        internal static FrameCluster ChooseAnchor(PhysicsFrame frame)
+        {
+            var clusters = frame.Clusters;
+            var held = frame.Anchor;
+            if (held != null && (held.Released || held.Root == null || held.Root.childCount == 0 || frame.IndexOfCluster(held) < 0)) held = null;
+            var best = held;
+            int most = held != null ? SimulatedOf(held) : -1;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                var c = clusters[i];
+                if (c == held || c.Root == null || c.Root.childCount == 0) continue;
+                int n = SimulatedOf(c);
+                if (n > most) { best = c; most = n; }
+            }
+            if (held != null && best != held) AnchorChanges++;
+            frame.Anchor = best;
+            return best;
+        }
+
+        /// <summary>How many times a frame's anchor passed to another cluster (D42; tests and profiling).</summary>
+        internal static long AnchorChanges;
+
+        /// <summary>The entities this worker simulates in a cluster: its members that are, and those standing in its member containers.</summary>
+        internal static int SimulatedOf(FrameCluster c)
+        {
+            EnsureInfos(c);
+            var infos = c.Infos;
+            int n = 0;
+            for (int i = 0; i < infos.Count; i++)
+            {
+                var info = infos[i];
+                if (info.T == null) continue;
+                if (info.Id != null && info.Id.HasAuthority) n++;
+                if (info.Box == null) continue;
+                var entities = info.Box.Entities;
+                for (int e = 0; e < entities.Count; e++) if (entities[e] != null && entities[e].HasAuthority) n++;
+            }
+            return n;
+        }
+
+        /// <summary>
+        /// The anchor's origin follows what it simulates (D19's rule, as one cluster's does), and its claim goes with it
+        /// to the box its cells need about the new origin, whoever stood there: those clusters take new places (D42).
+        /// False, with nothing done, when that box is larger than a claim may be.
+        /// </summary>
+        internal static bool FollowAnchor(PhysicsFrame frame, FrameCluster c, Double3 origin)
+        {
+            if (frame.ClaimUnit <= 0.0 || !NeedOf(frame, c, out var cLo, out var cHi, out _, out _)) return false;
+            NeedAbout(frame, origin, cLo, cHi, out var nLo, out var nHi);
+            var size = nHi - nLo;
+            if (Volume(size) > MaxClaimCells) return false;
+            _fitting++;
+            try { ShiftOrigin(c, origin); }
+            finally { _fitting--; }
+            TakeClaim(frame, c, nLo, size);
+            FollowedAnchor++;
+            return true;
+        }
+
+        /// <summary>How many times an anchor's origin moved with what it simulates (D42; tests and profiling).</summary>
+        internal static long FollowedAnchor;
+
+        /// <summary>
+        /// Give <paramref name="c"/> the claim at <paramref name="lo"/>: every other cluster whose claim meets it loses its
+        /// claim and is laid out again, at the nearest free place (an origin shift of its members).
+        /// </summary>
+        private static void TakeClaim(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size)
+        {
+            List<FrameCluster> moved = null;
+            for (int x = lo.x; x < lo.x + size.x; x++)
+                for (int y = lo.y; y < lo.y + size.y; y++)
+                    for (int z = lo.z; z < lo.z + size.z; z++)
+                        if (frame.ClaimCells.TryGetValue(new Vector3Int(x, y, z), out var o) && o != c && (moved == null || !moved.Contains(o)))
+                            (moved ??= new List<FrameCluster>()).Add(o);
+            if (moved != null) for (int i = 0; i < moved.Count; i++) DropClaim(frame, moved[i]);
+            SetClaim(frame, c, lo, size);
+            if (moved == null) return;
+            _fitting++;
+            try { for (int i = 0; i < moved.Count; i++) FitClaim(frame, moved[i]); }
+            finally { _fitting--; }
+        }
+
         private static int Down(double v) => (int)Math.Floor(v + 1e-9);
         private static int Up(double v) => (int)Math.Ceiling(v - 1e-9);
 
@@ -695,9 +788,9 @@ namespace Nebula
         /// <summary>
         /// Give one cluster a claim that holds its cells (<see cref="FitClaims"/>' rules): keep or shrink the one it has;
         /// move within it when its cells still fit it (a lone member that crossed a cell: an origin shift, as the frame's
-        /// origin following was); grow where it is when that room is free; when it is not, the cluster with fewer
-        /// collider GameObjects (D11) takes a new claim, the free place nearest Unity's origin, this one or those in the
-        /// way. A cluster's first claim is where its members are when that is about as near as the nearest free place.
+        /// origin following was); grow where it is when that room is free; when it is not, the cluster that simulates
+        /// fewer entities (D41, then D11's colliders) takes a new claim, the free place nearest Unity's origin, this one or
+        /// those in the way. The anchor's claim is always where its members are (D42). A cluster's first claim is where its members are when that is about as near as the nearest free place.
         /// Moving to a place is an origin shift for the members.
         /// </summary>
         internal static void FitClaim(PhysicsFrame frame, FrameCluster c)
@@ -710,6 +803,13 @@ namespace Nebula
             }
             var need = nHi - nLo;
             bool members0 = c.Root != null && c.Root.childCount > 0;
+            // The anchor's claim is where its members are, about the origin that follows them: never placed by the layout,
+            // never evicted; whoever stands in the way moves (D42).
+            if (members0 && c == frame.Anchor && Volume(need) <= MaxClaimCells)
+            {
+                if (!c.HasClaim || nLo != c.ClaimLo || need != c.ClaimSize) TakeClaim(frame, c, nLo, need);
+                return;
+            }
             // Where its members are, inside the claim it has, while that is no farther out than the slack (D37).
             if (c.HasClaim && Inside(nLo, nHi, c.ClaimLo, c.ClaimLo + c.ClaimSize) && !(members0 && Drifted(frame, c, nLo, need)))
             {
@@ -825,8 +925,9 @@ namespace Nebula
         private static readonly List<FrameCluster> _evicted = new List<FrameCluster>();
 
         /// <summary>
-        /// The clusters whose claims meet the box lose them when each has fewer collider GameObjects than
-        /// <paramref name="c"/> (D11): true, and they wait in <see cref="_evicted"/> to take new ones. Else nothing changes.
+        /// The clusters whose claims meet the box lose them when none is the anchor and each simulates fewer entities than
+        /// <paramref name="c"/>, or as many and has fewer collider GameObjects (D42, D41, D11): true, and they wait in
+        /// <see cref="_evicted"/> to take new ones. Else nothing changes.
         /// </summary>
         private static bool Evict(PhysicsFrame frame, FrameCluster c, Vector3Int lo, Vector3Int size)
         {
@@ -835,12 +936,13 @@ namespace Nebula
                 for (int y = lo.y; y < lo.y + size.y; y++)
                     for (int z = lo.z; z < lo.z + size.z; z++)
                         if (frame.ClaimCells.TryGetValue(new Vector3Int(x, y, z), out var o) && o != c && !_evicted.Contains(o)) _evicted.Add(o);
-            long weight = CollidersOf(c);
+            long weight = LayoutWeight(c);
             for (int i = 0; i < _evicted.Count; i++)
             {
                 var o = _evicted[i];
                 bool oMembers = o.Root != null && o.Root.childCount > 0;
-                if (oMembers && CollidersOf(o) >= weight)
+                // The anchor is never evicted, and nor is a cluster that simulates as much (D42, D41; D11 on a tie).
+                if (o == frame.Anchor || (oMembers && LayoutWeight(o) >= weight))
                 {
                     _evicted.Clear();
                     return false;

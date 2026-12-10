@@ -359,6 +359,12 @@ namespace Nebula
         }
         internal FrameCluster _primary;
 
+        /// <summary>
+        /// Worker, with claims: the cluster that holds the middle of the layout (<c>docs/frame-clusters.md</c> D42), the
+        /// one that simulates the most entities. It keeps the role until another simulates strictly more.
+        /// </summary>
+        internal FrameCluster Anchor;
+
         /// <summary>The longest side of the box around one cluster's members at the last pass, in metres.</summary>
         internal double LargestExtent;
 
@@ -366,10 +372,19 @@ namespace Nebula
         /// Worker: how far from Unity's origin, in metres, the farthest body this worker simulates in the frame stood in
         /// its cluster's simulation space at the last cluster pass (the authoritative entities among and in its clusters'
         /// members). What a body's float precision follows: 0.12 mm of spacing to 2 km, 0.5 mm to 8 km, 4 mm at 50 km.
+        /// See also <see cref="FarthestInAnchor"/>.
         /// <c>docs/frame-clusters.md</c> D37 says what Nebula holds it to; a game can show it in a dev command.
         /// 0 on a client and before the first pass.
         /// </summary>
         public double FarthestSimulated { get; internal set; }
+
+        /// <summary>
+        /// Worker: <see cref="FarthestSimulated"/> for the frame's cluster that simulates the most (with one cluster, that
+        /// one), which Nebula keeps within <see cref="PhysicsFrames.OriginShiftThreshold"/> plus half the extent of what
+        /// it simulates of Unity's origin (<c>docs/frame-clusters.md</c> D42). The other clusters sit at their places in
+        /// the layout, a few lattice cells out. 0 on a client and before the first pass.
+        /// </summary>
+        public double FarthestInAnchor { get; internal set; }
 
         /// <summary>Ticks since the last cluster pass over this frame (<see cref="PhysicsFrames.ClusterPassTicks"/>).</summary>
         internal int SincePass;

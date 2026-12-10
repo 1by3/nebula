@@ -718,6 +718,7 @@ namespace Nebula
                 if (w > best) { best = w; from = c; }
             }
             if (from == null) return;
+            if (frame.Anchor == from) frame.Anchor = first;
             first.Origin = from.Origin;
             first.MemberOrigin = from.MemberOrigin;
             if (from.HasClaim)
@@ -887,7 +888,9 @@ namespace Nebula
         {
             var clusters = frame.Clusters;
             frame.LargestExtent = 0.0;
-            double farthest = 0.0;
+            double farthest = 0.0, anchorFarthest = 0.0;
+            // With claims, the cluster that simulates the most holds the middle (D42).
+            var anchor = frame.ClaimUnit > 0.0 ? ChooseAnchor(frame) : null;
             for (int c = 0; c < clusters.Count; c++)
             {
                 var cluster = clusters[c];
@@ -896,18 +899,20 @@ namespace Nebula
                 // where it is; loaded containers alone never pull it (NEB-515).
                 bool simulated = Bounds(cluster, out var min, out var max, out double far);
                 farthest = Math.Max(farthest, far);
+                if (cluster == anchor || clusters.Count == 1) anchorFarthest = Math.Max(anchorFarthest, far);
                 if (!simulated) continue;
                 var centre = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
                 frame.LargestExtent = Math.Max(frame.LargestExtent, Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)));
-                // Several clusters: each follows what it simulates while the claim it needs there is free (D40); else it
-                // keeps its place in the layout (D12).
+                // Several clusters: the anchor follows what it simulates and its claim goes with it, whoever stood there
+                // (D42); any other follows while the claim it needs there is free (D40), else keeps its place (D12).
                 if (NextOrigin(cluster, centre, out var origin))
                 {
                     if (frame.ClaimUnit <= 0.0) ShiftOrigin(cluster, origin);
-                    else FollowInClaims(frame, cluster, origin);
+                    else if (cluster != anchor || !FollowAnchor(frame, cluster, origin)) FollowInClaims(frame, cluster, origin);
                 }
             }
             frame.FarthestSimulated = farthest;
+            frame.FarthestInAnchor = anchorFarthest;
             if (frame.LargestExtent > ClusterExtentWarning && Time.realtimeSinceStartup - frame.WarnedAt > 60f)
             {
                 frame.WarnedAt = Time.realtimeSinceStartup;
