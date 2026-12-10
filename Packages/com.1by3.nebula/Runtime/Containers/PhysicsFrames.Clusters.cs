@@ -883,7 +883,7 @@ namespace Nebula
             return moved;
         }
 
-        /// <summary>Step 4 of the pass: each cluster's origin about the centre of its bounds (D19), and the extent warning.</summary>
+        /// <summary>Step 4 of the pass: each cluster's origin about the bulk of what it simulates (D19, D43), and the extent warning.</summary>
         private static void Origins(PhysicsFrame frame)
         {
             var clusters = frame.Clusters;
@@ -897,11 +897,10 @@ namespace Nebula
                 if (cluster.Root == null || cluster.Root.childCount == 0) continue;
                 // Nothing simulated in it (no authoritative entity, no entity standing in the frame): the origin stays
                 // where it is; loaded containers alone never pull it (NEB-515).
-                bool simulated = Bounds(cluster, out var min, out var max, out double far);
+                bool simulated = Bounds(cluster, out var min, out var max, out double far, out var centre);
                 farthest = Math.Max(farthest, far);
                 if (cluster == anchor || clusters.Count == 1) anchorFarthest = Math.Max(anchorFarthest, far);
                 if (!simulated) continue;
-                var centre = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
                 frame.LargestExtent = Math.Max(frame.LargestExtent, Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)));
                 // Several clusters: the anchor follows what it simulates and its claim goes with it, whoever stood there
                 // (D42); any other follows while the claim it needs there is free (D40), else keeps its place (D12).
@@ -959,6 +958,17 @@ namespace Nebula
             // cluster holds both (a split needs two empty cells between the parts).
             _union.Clear();
             for (int i = 0; i < _cells.Count; i++) _union.Add(i);
+            // D45: a cell that holds only bare containers (no entity in or among them, nothing else) bridges two groups only
+            // through a cell that holds something else: a chain of bare leased ground no longer joins a ship to a town.
+            _occupied.Clear();
+            for (int i = 0; i < _cells.Count; i++) _occupied.Add(!CutBridges);
+            if (CutBridges)
+            {
+                for (int i = 0; i < _pass.Count; i++) if (!_occupied[_pass[i].Cell] && !Bare(_pass[i].Transform)) _occupied[_pass[i].Cell] = true;
+                // One member's cells are one thing, whatever they hold.
+                for (int i = 1; i < _pass.Count; i++) if (!_pass[i].First && _pass[i].Transform == _pass[i - 1].Transform) Union(_pass[i - 1].Cell, _pass[i].Cell);
+            }
+            _bareLinks.Clear();
             for (int i = 0; i < _cells.Count; i++)
             {
                 var cell = _cells[i];
@@ -970,9 +980,19 @@ namespace Nebula
                             if (x == 0 && (y < 0 || (y == 0 && z <= 0))) continue;
                             if (!_cellIndex.TryGetValue(new Vector3Int(cell.x + x, cell.y + y, cell.z + z), out int j)) continue;
                             bool touching = x <= 1 && Math.Abs(y) <= 1 && Math.Abs(z) <= 1;
-                            if (touching || _cellCluster[i] == _cellCluster[j] || _cellMixed[i] || _cellMixed[j]) Union(i, j);
+                            bool linked = touching || _cellCluster[i] == _cellCluster[j] || _cellMixed[i] || _cellMixed[j];
+                            if (!linked) continue;
+                            if (_occupied[i] && _occupied[j]) Union(i, j);
+                            else
+                            {
+                                // A bare cell touching an occupied one goes with it (anything there may reach it before the
+                                // next pass); the rest is decided once every such cell is known.
+                                if (_occupied[i] != _occupied[j] && touching) Union(i, j);
+                                _bareLinks.Add((i, j, touching));
+                            }
                         }
             }
+            if (CutBridges && _bareLinks.Count > 0) LinkBareCells(frame);
             // Map groups to clusters: a group holding several clusters is a merge; a cluster in several groups a split.
             var groupClusters = new Dictionary<int, List<FrameCluster>>();
             var clusterGroups = new Dictionary<FrameCluster, List<int>>();
@@ -1098,6 +1118,93 @@ namespace Nebula
             return batches.Count > 0;
         }
 
+        /// <summary>Off: bare cells bridge groups as any other cell does, as before D45 (tests comparing the two).</summary>
+        internal static bool CutBridges = true;
+
+        private static readonly List<bool> _occupied = new List<bool>();
+        private static readonly List<bool> _attached = new List<bool>();
+        private static readonly List<(int A, int B, bool Touching)> _bareLinks = new List<(int, int, bool)>();
+        private static readonly Dictionary<int, int> _bareTo = new Dictionary<int, int>();
+
+        /// <summary>How many times a group of bare cells joined only one of the groups it reached (D45; tests).</summary>
+        internal static long BridgesCut;
+
+        /// <summary>
+        /// A member that bridges nothing by itself (D45): a container with no entity standing in it (simulated or not),
+        /// which is not an entity itself. Leased ground with nothing on it.
+        /// </summary>
+        private static bool Bare(Transform member)
+        {
+            if (member == null || member.TryGetComponent<NetworkIdentity>(out _)) return false;
+            if (!member.TryGetComponent<Container>(out var box)) return false;
+            var entities = box.Entities;
+            for (int e = 0; e < entities.Count; e++) if (entities[e] != null) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// The links that involve a bare cell (D45). A bare cell touching an occupied one is already with it ("attached").
+        /// The other bare cells ("free") join each other by the usual rules; then each group of free cells joins one group
+        /// it reaches, the one whose cluster already holds it when there is such, so a run of bare ground between two
+        /// groups goes with one of them and no longer joins them. Two attached cells of different groups are not joined:
+        /// nothing in either group stands within a cell of the other's ground.
+        /// </summary>
+        private static void LinkBareCells(PhysicsFrame frame)
+        {
+            _attached.Clear();
+            for (int i = 0; i < _cells.Count; i++) _attached.Add(false);
+            for (int k = 0; k < _bareLinks.Count; k++)
+            {
+                var (a, b, touching) = _bareLinks[k];
+                if (!touching || _occupied[a] == _occupied[b]) continue;
+                _attached[_occupied[a] ? b : a] = true;
+            }
+            bool Free(int c) => !_occupied[c] && !_attached[c];
+            for (int k = 0; k < _bareLinks.Count; k++)
+            {
+                var (a, b, _) = _bareLinks[k];
+                if (Free(a) && Free(b)) Union(a, b);
+            }
+            // Each free group's one link out: a touching attached cell first, the cluster that holds it preferred; else
+            // any linked cell (the rules before D45).
+            _bareTo.Clear();
+            for (int pass = 0; pass < 2; pass++)
+                for (int k = 0; k < _bareLinks.Count; k++)
+                {
+                    var (a, b, touching) = _bareLinks[k];
+                    if (Free(a) == Free(b)) continue;
+                    if (pass == 0 && !touching) continue;
+                    int free = Free(a) ? a : b, other = Free(a) ? b : a;
+                    int root = Find(free);
+                    if (_bareTo.TryGetValue(root, out int was))
+                    {
+                        if (pass == 1 || _cellCluster[was] == _cellCluster[free] || _cellCluster[other] != _cellCluster[free]) continue;
+                    }
+                    else if (pass == 1 && _bareReached.Contains(root)) continue;
+                    _bareTo[root] = other;
+                    if (pass == 0) _bareReached.Add(root);
+                }
+            _bareReached.Clear();
+            // Count the cuts: free groups that reached more than one group, before they join theirs.
+            foreach (var kv in _bareTo)
+            {
+                _reachedGroups.Clear();
+                for (int k = 0; k < _bareLinks.Count; k++)
+                {
+                    var (a, b, _) = _bareLinks[k];
+                    if (Free(a) == Free(b)) continue;
+                    int free = Free(a) ? a : b, other = Free(a) ? b : a;
+                    if (Find(free) == kv.Key) _reachedGroups.Add(Find(other));
+                }
+                if (_reachedGroups.Count > 1) BridgesCut++;
+            }
+            foreach (var kv in _bareTo) Union(kv.Key, kv.Value);
+            _bareTo.Clear();
+        }
+
+        private static readonly HashSet<int> _bareReached = new HashSet<int>();
+        private static readonly HashSet<int> _reachedGroups = new HashSet<int>();
+
         /// <summary>How many splits kept a part by its simulated entities (D39; tests).</summary>
         internal static long KeptBySimulated;
 
@@ -1132,11 +1239,14 @@ namespace Nebula
         /// among its members and in its member containers) when there is any, as the frame's origin followed before
         /// clusters (a member container may be kilometres across, an octant of a planet); else about the entities
         /// standing directly in the frame. False when there is neither: loaded containers alone (chunks left behind after a
-        /// merge, say) do not move the origin (NEB-515).
+        /// merge, say) do not move the origin (NEB-515). <paramref name="bulk"/> is where the origin centres (D43): the
+        /// median of the simulated positions on each axis, so one member leaving a crowd does not move it; with one or two
+        /// positions, and about unsimulated entities, the centre of the box.
         /// </summary>
-        private static bool Bounds(FrameCluster c, out Double3 min, out Double3 max, out double farthest)
+        private static bool Bounds(FrameCluster c, out Double3 min, out Double3 max, out double farthest, out Double3 bulk)
         {
             farthest = 0.0;
+            _bulk.Clear();
             min = new Double3(double.MaxValue, double.MaxValue, double.MaxValue);
             max = new Double3(double.MinValue, double.MinValue, double.MinValue);
             EnsureInfos(c);
@@ -1150,6 +1260,7 @@ namespace Nebula
                 {
                     var local = info.T.localPosition;
                     Grow(ref min, ref max, ref simulated, c.MemberOrigin + local);
+                    _bulk.Add(c.MemberOrigin + local);
                     farthest = Math.Max(farthest, local.magnitude); // the root is at the identity: localPosition is simulation space
                 }
                 if (info.Box != null)
@@ -1162,15 +1273,49 @@ namespace Nebula
                         // The cluster's root is at the identity in its scene: a world position there is root-local.
                         var sim = entity.transform.position;
                         Grow(ref min, ref max, ref simulated, c.MemberOrigin + sim);
+                        _bulk.Add(c.MemberOrigin + sim);
                         farthest = Math.Max(farthest, sim.magnitude);
                     }
                 }
             }
-            if (simulated) return true;
+            if (simulated)
+            {
+                bulk = BulkOf(_bulk, min, max);
+                _bulk.Clear();
+                return true;
+            }
             // Nothing simulated here: about the entities among the members, where the last pass read them.
             for (int i = 0; i < infos.Count; i++)
                 if (infos[i].T != null && infos[i].Id != null) Grow(ref min, ref max, ref simulated, infos[i].Position);
+            bulk = new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
             return simulated;
+        }
+
+        private static readonly List<Double3> _bulk = new List<Double3>();
+        private static readonly List<double> _axis = new List<double>();
+
+        /// <summary>Off: a cluster's origin centres on the box around what it simulates, as before D43 (tests comparing the two).</summary>
+        internal static bool FollowBulk = true;
+
+        /// <summary>
+        /// Where a cluster's origin centres (D43): the median of <paramref name="points"/> on each axis, the centre of the
+        /// box (<paramref name="min"/>, <paramref name="max"/>) for one or two points or with <see cref="FollowBulk"/> off.
+        /// </summary>
+        internal static Double3 BulkOf(List<Double3> points, Double3 min, Double3 max)
+        {
+            if (!FollowBulk || points.Count < 3) return new Double3((min.X + max.X) * 0.5, (min.Y + max.Y) * 0.5, (min.Z + max.Z) * 0.5);
+            return new Double3(MedianOf(points, 0), MedianOf(points, 1), MedianOf(points, 2));
+        }
+
+        private static double MedianOf(List<Double3> points, int axis)
+        {
+            _axis.Clear();
+            for (int i = 0; i < points.Count; i++) _axis.Add(axis == 0 ? points[i].X : axis == 1 ? points[i].Y : points[i].Z);
+            _axis.Sort();
+            int n = _axis.Count;
+            double m = (n & 1) == 1 ? _axis[n / 2] : (_axis[n / 2 - 1] + _axis[n / 2]) * 0.5;
+            _axis.Clear();
+            return m;
         }
 
         private static void Grow(ref Double3 min, ref Double3 max, ref bool any, Double3 p)
