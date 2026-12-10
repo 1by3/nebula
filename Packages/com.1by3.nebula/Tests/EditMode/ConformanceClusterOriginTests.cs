@@ -220,8 +220,8 @@ namespace Nebula.Tests
         }
 
         /// <summary>
-        /// D37's bound for one body: <see cref="PhysicsFrames.OriginShiftThreshold"/> plus half the extent of what its
-        /// cluster simulates (D5: a cluster is never cut), plus, in a frame of several clusters, the distance of the place
+        /// D37's bound for one body: <see cref="PhysicsFrames.OriginShiftThreshold"/> plus its distance from the bulk of
+        /// what its cluster simulates (D43; at most the extent, half of it for two bodies; D5: a cluster is never cut), plus, in a frame of several clusters, the distance of the place
         /// its claim may take: the cluster that held the frame's origin keeps where it is, any other sits at most
         /// <see cref="PhysicsFrames.ClaimSlack"/> beyond the free place nearest Unity's origin, two claim cells out in a
         /// frame of two. Records how far under (negative) or over the bound the body is.
@@ -231,15 +231,19 @@ namespace Nebula.Tests
             var cluster = Frame.ClusterOf(body);
             var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             var hi = -lo;
+            int n = 0;
             foreach (var e in f.Crates) Grow(e);
             Grow(f.Ship);
             void Grow(NetworkIdentity e)
             {
                 if (Frame.ClusterOf(e) != cluster) return;
+                n++;
                 lo = Vector3.Min(lo, e.transform.position);
                 hi = Vector3.Max(hi, e.transform.position);
             }
-            double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * 0.5;
+            // The origin centres on the bulk (D43): the box's centre for one or two bodies, the median for more, which a
+            // straggler may stand the whole extent from.
+            double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * (n >= 3 ? 1.0 : 0.5);
             if (Frame.ClaimUnit > 0.0 && cluster != Frame.Anchor) bound += (2.0 + PhysicsFrames.ClaimSlack(Frame)) * Frame.ClaimUnit;
             double over = body.transform.position.magnitude - bound;
             if (over > p.WorstOver) { p.WorstOver = over; p.WorstOverAt = $"{body.name} at tick {p.Ticks}, bound {bound:0} m"; }
@@ -357,7 +361,8 @@ namespace Nebula.Tests
                     foreach (var e in f.Crates) { lo = Vector3.Min(lo, e.transform.position); hi = Vector3.Max(hi, e.transform.position); }
                     if (shipIn) { lo = Vector3.Min(lo, f.Ship.transform.position); hi = Vector3.Max(hi, f.Ship.transform.position); }
                     // The origin follows at each pass (D19): plus what the ship has moved since the last one.
-                    double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * 0.5
+                    // The origin centres on the bulk (D43): the crates' median, so the ship never pulls the town.
+                    double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * (shipIn ? 1.0 : 0.5)
                                    + (shipIn ? velocity.magnitude * PhysicsFrames.ClusterPassTicks / NetworkTime.SecondsToTicks(1.0) : 0.0);
                     foreach (var e in f.Crates)
                     {
@@ -511,6 +516,152 @@ namespace Nebula.Tests
                 far.Sort();
                 Debug.Log($"[cluster-origin] layout {_mode}: {Frame.Clusters.Count} clusters; town {townFar:0} m from Unity's origin (FarthestInAnchor {Frame.FarthestInAnchor:0} m, anchor is the town: {Frame.Anchor == Frame.ClusterOf(town[0])}); " +
                           $"yards nearest {far[0]:0} m, median {far[far.Count / 2]:0} m, farthest {far[far.Count - 1]:0} m; FarthestSimulated {Frame.FarthestSimulated:0} m");
+            }
+        }
+
+        // ------------------------------------------------------------------------------------ scenario 97
+
+        /// <summary>What scenario 97 measured over one leg.</summary>
+        private sealed class Visit
+        {
+            public string Name;
+            public int Ticks, TownShifts, Woken;
+            public double TownWorst = double.MinValue, ShipWorst = double.MinValue, TownFarthest, ShipLone, ShipBeforeSplit, StepWorst;
+            public string TownWorstAt, ShipWorstAt;
+            public override string ToString() =>
+                $"{Name}: {Ticks} ticks; town at most {TownFarthest:0} m from Unity's origin, worst against its own bound {TownWorst:0} m ({TownWorstAt}), " +
+                $"origin shifts the town's bodies got {TownShifts}, worst crate step {StepWorst * 1000:0.0000} mm, woken {Woken}; " +
+                $"lone ship worst against its claim's centre bound {ShipWorst:0} m ({ShipWorstAt}), lone ship at most {ShipLone:0} m from Unity's origin, " +
+                $"ship on the last tick in the town's cluster {ShipBeforeSplit:0} m";
+        }
+
+        private FrameCluster _townCluster;
+        private Double3 _townOrigin;
+
+        /// <summary>
+        /// One leg of scenario 97. Every tick: the town's crates within <see cref="PhysicsFrames.OriginShiftThreshold"/> plus
+        /// half the town's own extent of Unity's origin, the ship not counted (D43); every change of the town's cluster or
+        /// of its origin counted (an origin shift its bodies receive); and while the ship is in a claimed cluster of its own,
+        /// its distance from its claim's centre within the threshold plus half a lattice cell's diagonal, plus what it
+        /// moves between two passes (D44).
+        /// </summary>
+        private Visit Fly97(Flight f, string name, Vector3 velocity, Vector3 until, int rest = 0)
+        {
+            var v = new Visit { Name = name };
+            var cruise = f.Ship.GetComponent<Cruise>();
+            var direction = velocity.normalized;
+            double perPass = velocity.magnitude * PhysicsFrames.ClusterPassTicks / NetworkTime.SecondsToTicks(1.0);
+            double unit = Frame.ClaimUnit;
+            while (true)
+            {
+                var at = f.Ship.FramePosition;
+                double ahead = velocity == Vector3.zero ? 0.0
+                    : (until.x - at.X) * direction.x + (until.y - at.Y) * direction.y + (until.z - at.Z) * direction.z;
+                bool moving = ahead > 0.0;
+                if (!moving && v.Ticks >= rest) break;
+                cruise.Velocity = moving ? velocity : Vector3.zero;
+                if (moving) KeepTrailAt(at);
+                var townBefore = Frame.ClusterOf(f.Crates[0]);
+                bool shipWasIn = Frame.ClusterOf(f.Ship) == townBefore;
+                double shipWasAt = f.Ship.transform.position.magnitude;
+                W1.Tick(_tick++);
+                v.Ticks++;
+                Assert.Less(v.Ticks, 200_000, "the leg ends");
+                var town = Frame.ClusterOf(f.Crates[0]);
+                if (town != _townCluster || town.MemberOrigin != _townOrigin) v.TownShifts++;
+                _townCluster = town;
+                _townOrigin = town.MemberOrigin;
+                bool shipIn = Frame.ClusterOf(f.Ship) == town;
+                if (shipWasIn && !shipIn) v.ShipBeforeSplit = Math.Max(v.ShipBeforeSplit, shipWasAt);
+                // The town, against its own bound.
+                var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+                var hi = -lo;
+                foreach (var e in f.Crates) { lo = Vector3.Min(lo, e.transform.position); hi = Vector3.Max(hi, e.transform.position); }
+                double bound = PhysicsFrames.OriginShiftThreshold + (hi - lo).magnitude * 0.5;
+                foreach (var e in f.Crates)
+                {
+                    double d = e.transform.position.magnitude;
+                    v.TownFarthest = Math.Max(v.TownFarthest, d);
+                    if (d - bound > v.TownWorst) { v.TownWorst = d - bound; v.TownWorstAt = $"tick {v.Ticks}, {d:0} m against {bound:0} m, ship in the town's cluster {shipIn}"; }
+                }
+                // The ship alone: near its claim's centre.
+                var own = Frame.ClusterOf(f.Ship);
+                // From the first cluster pass after it appeared (before that it stands where its spawn put it).
+                if (!shipIn && own.HasClaim && unit > 0.0 && (name != "drop-out" || v.Ticks > PhysicsFrames.ClusterPassTicks))
+                {
+                    var centre = new Vector3((float)((own.ClaimLo.x + own.ClaimSize.x * 0.5) * unit), (float)((own.ClaimLo.y + own.ClaimSize.y * 0.5) * unit),
+                        (float)((own.ClaimLo.z + own.ClaimSize.z * 0.5) * unit));
+                    double off = (f.Ship.transform.position - centre).magnitude;
+                    double shipBound = PhysicsFrames.OriginShiftThreshold + unit * 0.8660254037844386 + perPass;
+                    v.ShipLone = Math.Max(v.ShipLone, f.Ship.transform.position.magnitude);
+                    if (off - shipBound > v.ShipWorst) { v.ShipWorst = off - shipBound; v.ShipWorstAt = $"tick {v.Ticks}, {off:0} m from its claim's centre against {shipBound:0} m, claim {own.ClaimLo}+{own.ClaimSize}"; }
+                }
+                for (int i = 0; i < f.Crates.Count; i++)
+                {
+                    var now = Physical(f.Crates[i]);
+                    v.StepWorst = Math.Max(v.StepWorst, Distance(now, f.Last[i]));
+                    f.Last[i] = now;
+                    bool asleep = f.Crates[i].GetComponent<Rigidbody>().IsSleeping();
+                    if (f.Slept[i] && !asleep) v.Woken++;
+                    f.Slept[i] = asleep;
+                }
+            }
+            cruise.Velocity = Vector3.zero;
+            Debug.Log($"[cluster-origin] {_mode}: {v}; clusters {Frame.Clusters.Count}, FarthestSimulated {Frame.FarthestSimulated:0} m, FarthestInAnchor {Frame.FarthestInAnchor:0} m");
+            return v;
+        }
+
+        /// <summary>
+        /// Conformance scenario 97 (<c>docs/frame-clusters.md</c> 8o, D43, D44, NEB-525): a town of twenty resting crates,
+        /// in a frame with three far yards, is not moved at all by a ship that comes to it, rests beside it, leaves 18 km
+        /// with chunks leased under it (which keep it joined to the town for a while, D5), comes back and leaves again; and
+        /// the ship, alone in its cluster, stays near its claim's centre while it flies.
+        /// </summary>
+        [Test]
+        public void ATownIsNotMovedByAShipThatComesAndGoesAndALoneShipStaysNearItsClaim()
+        {
+            _trail.Clear();
+            var home = Chunk(new Vector3(0f, Top, 0f), 1);
+            var f = new Flight();
+            for (int i = 0; i < 20; i++) f.Crates.Add(ConformanceFrameBodiesTests.SpawnIn(W1, _cratePrefab, home, new Vector3((i % 5) * 3f - 6f, 0.5f, (i / 5) * 3f - 4.5f)));
+            foreach (var yard in new[] { new Vector3(-60_000f, Top, 0f), new Vector3(0f, Top, 60_000f), new Vector3(0f, Top, -60_000f) })
+                ConformanceFrameBodiesTests.SpawnIn(W1, _cratePrefab, Chunk(yard, 2), new Vector3(0f, 0.5f, 0f));
+            for (int i = 0; i < NetworkTime.SecondsToTicks(4.0); i++) W1.Tick(_tick++);
+            Assume.That(Frame.Clusters.Count, Is.EqualTo(4), "the town and three yards, four clusters");
+            f.Last = new Double3[f.Crates.Count];
+            f.Slept = new bool[f.Crates.Count];
+            for (int i = 0; i < f.Crates.Count; i++)
+            {
+                f.Last[i] = Physical(f.Crates[i]);
+                f.Slept[i] = f.Crates[i].GetComponent<Rigidbody>().IsSleeping();
+                Assume.That(f.Slept[i], Is.True, "the town's crates rest and sleep");
+            }
+            _townCluster = Frame.ClusterOf(f.Crates[0]);
+            _townOrigin = _townCluster.MemberOrigin;
+            var far = new Vector3(18_000f, Top + 150f, 0f);
+            var beside = new Vector3(400f, Top + 150f, 0f);
+            KeepTrailAt(Double3.From(far));
+            f.Ship = ConformanceFrameBodiesTests.SpawnIn(W1, _shipPrefab, _planet.Carried, far);
+            var legs = new List<Visit>
+            {
+                Fly97(f, "drop-out", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(1.0)),
+                Fly97(f, "come", new Vector3(-1000f, 0f, 0f), beside),
+                Fly97(f, "stay", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(3.0)),
+                Fly97(f, "leave 18 km", new Vector3(1000f, 0f, 0f), far),
+                Fly97(f, "away", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(3.0)),
+                Fly97(f, "come back slowly", new Vector3(-250f, 0f, 0f), beside),
+                Fly97(f, "stay again", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(3.0)),
+                Fly97(f, "leave again", new Vector3(1000f, 0f, 0f), far),
+                Fly97(f, "away again", Vector3.zero, Vector3.zero, NetworkTime.SecondsToTicks(3.0)),
+            };
+            Assert.AreNotEqual(Frame.ClusterOf(f.Ship), Frame.ClusterOf(f.Crates[0]), "the ship split off at the end");
+            foreach (var v in legs)
+            {
+                Assert.That(v.TownWorst, Is.LessThanOrEqualTo(0.0), $"{v.Name}: the town within OriginShiftThreshold plus half its own extent of Unity's origin every tick ({v.TownWorstAt})");
+                Assert.AreEqual(0, v.TownShifts, $"{v.Name}: the town's bodies received no origin shift");
+                Assert.That(v.ShipWorst, Is.LessThanOrEqualTo(0.0), $"{v.Name}: the lone ship near its claim's centre every tick ({v.ShipWorstAt})");
+                Assert.AreEqual(0, v.Woken, $"{v.Name}: no resting crate woke");
+                Assert.That(v.StepWorst, Is.LessThan(0.1 * Millimetre), $"{v.Name}: no resting crate stepped");
             }
         }
 

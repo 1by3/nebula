@@ -505,10 +505,15 @@ namespace Nebula.Tests
             }
         }
 
-        // ------------------------------------------------------------------------------------ the origin: bounds, not mean
+        // ------------------------------------------------------------------------------------ the origin: the bulk (D43)
 
+        /// <summary>
+        /// A cluster's origin follows the bulk of what it simulates (<c>docs/frame-clusters.md</c> D43): the median on each
+        /// axis, so a crowd at one end keeps it and a lone crate at the other stands its distance away. Before D43 the
+        /// origin was the centre of the box, 3 km from the crowd, and a member leaving the crowd moved everyone.
+        /// </summary>
         [Test]
-        public void AClustersOriginIsTheCentreOfWhatItSimulatesNotTheMean()
+        public void AClustersOriginFollowsTheBulkOfWhatItSimulates()
         {
             // One cluster 6 km long: a crowd of twenty at one end, a lone crate at the other, bare ground between.
             var crowdChunk = AddGroundChunk(8260, new Vector3(3000f, 204_800f, 0f));
@@ -523,9 +528,10 @@ namespace Nebula.Tests
             double mean = 0.0;
             foreach (var e in crowd) mean += e.FramePosition.X;
             mean = (mean + lone.FramePosition.X) / (crowd.Count + 1);
-            TestContext.WriteLine($"origin {cluster.Origin}; the entities' mean x {mean:0} m, their bounds' centre x about 0 m");
+            TestContext.WriteLine($"origin {cluster.Origin}; the entities' mean x {mean:0} m, their bounds' centre x about 0 m, the crowd at x 3,000 m");
             Assert.That(mean, Is.GreaterThan(2500.0), "the mean is by the crowd");
-            Assert.That(Math.Abs(cluster.Origin.X), Is.LessThanOrEqualTo(PhysicsFrames.OriginShiftStep), "the origin is at the centre of their bounds, not pulled to the crowd");
+            Assert.That(Math.Abs(cluster.Origin.X - 3000.0), Is.LessThanOrEqualTo(PhysicsFrames.OriginShiftStep), "the origin is by the crowd, the bulk of what the cluster simulates");
+            Assert.That(lone.transform.position.magnitude, Is.LessThan(PhysicsFrames.OriginShiftThreshold + 6000.0 + 1.0), "the lone crate stands its distance from the crowd away, and no farther");
         }
 
         // ------------------------------------------------------------------------------------ history rewind in a frame of clusters
