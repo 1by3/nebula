@@ -90,7 +90,8 @@ What that guarantees:
   reach or a sensor can see within that distance is in its physics scene, exactly as today.
 - A cluster's origin is the centre of its members' bounds, snapped to `OriginShiftStep` and moved by the existing
   `NextOrigin` rule (not the mean: a crowd in one corner must not pull the origin away from a lone member in
-  another).
+  another). *Superseded by D43 (NEB-525):* the per-axis median of what it simulates, so the crowd keeps the origin
+  and the lone member stands its distance from the crowd away; a leaving member no longer moves every other one.
 - Members in different clusters are at least one empty cell apart.
 
 `ClusterReach` is the game's longest physical interaction: the longest ray it casts, the longest lag-compensated
@@ -431,9 +432,10 @@ cluster's root a transform hangs under.
 - **A cluster's origin follows its authoritative entities when it has any**, the members' bounds otherwise, and this
   step runs every tick, between passes too; only the regrouping waits for the pass. Before clusters the origin
   followed what the worker simulated, every tick, and a member container (an octant) holds entities kilometres from
-  its own position. The centre of their bounds, not their mean, as §2 says: a crowd in one corner does not pull the
-  origin from a lone entity in another (`AClustersOriginIsTheCentreOfWhatItSimulatesNotTheMean`: twenty crates at one
-  end of a 6 km cluster and one at the other, mean 2,714 m from the centre, origin at the centre).
+  its own position. Since D43 the median of what it simulates on each axis (the box's centre for one or two): the
+  crowd keeps the origin, and a lone entity at the far end stands its distance from the crowd away
+  (`AClustersOriginFollowsTheBulkOfWhatItSimulates`: twenty crates at one end of a 6 km cluster and one at the other;
+  the origin by the crowd, within `OriginShiftStep`; before D43 it was at the box's centre, 3 km from the crowd).
 - **The primary cluster** (what the frame-wide members answer for with no current cluster) has the most authoritative
   entities, then the most entities, then the most members. It is counted again on the first ask after a worker tick,
   after a cluster is added or members move, and after an entity enters or leaves one of the frame's containers: a
@@ -1569,6 +1571,77 @@ cluster 9.2 to 10.2 km long at a split at two empty cells), more along a chain o
 unchanged; scenario 91's second-camera check now scales its float bound by the mast's distance in the frame from the
 lead camera as well as in the scene, since D42 put the mast's cluster nearer the scene's origin (932 m, was 3,893 m)
 with the same 1.118 mm of rounding.
+
+**What a game found third** (Holoverse, M6 recordings `p1` to `p3`, after D42). The anchor held: its origin moved only
+while a ship was a member of its cluster. But a ship that leaves a town is a member of the town's cluster for a while:
+the chunks leased under it touch, and a cluster is never cut (D5). Meanwhile the anchor's origin followed the centre of
+the box around everything it simulated (D19), so the town's 68 bodies were moved, in several origin shifts, up to
+7.7 km out as the ship flew off, and back at the split. Every arrival and departure disturbed every body in the town.
+
+**D43 A cluster's origin follows the bulk of what it simulates.** The point the origin centres on (`Bounds`, then D19's
+rule with `OriginShiftThreshold` and its 1,024 m step) is the median, on each axis, of the positions of what the cluster
+simulates, not the centre of the box around them. For one or two positions, and for a cluster that simulates nothing
+(centred on its other entities), it is still the box's centre. One member leaving a crowd does not move the median, so:
+
+- the bulk (any half or more of what a cluster simulates, gathered within its own extent) stays within
+  `OriginShiftThreshold` plus half its own extent of Unity's origin;
+- a straggler (the leaving ship) stands at `OriginShiftThreshold` plus its distance from the bulk, until the chain lets
+  it go: the cost moves from the town's many bodies to the one that is leaving;
+- a merged ship that rests beside a town costs the town nothing, and the town's bodies receive no origin shift across a
+  whole arrival and departure (scenario 97);
+- for every cluster, with or without claims. `PhysicsFrames.FollowBulk` (internal) switches it off for tests.
+
+So D37's and D42's "half the extent of what it simulates" now reads: half the bulk's extent for the bulk, and its
+distance from the bulk for a straggler (at most the cluster's extent).
+
+**D44 What a lone ship's cluster does (no change).** A ship alone in its cluster with leased chunks under it is not alone
+among the cluster's members (the chunks are members), so D15 does not apply, and with an anchor in the middle D40 never
+finds the middle free. Its claim still follows its members wherever the room is free and not past the slack (D37), so
+the ship stays near its claim's centre: in scenario 97 at most 3.2 km from it, before and after this change. Holoverse's
+reading fits: the ship stood about 2.6 km from its claim's centre, and the claim, 3 by 3 by 4 cells because of the chunks
+under and around the ship, sat 4.5 cells (13.8 km) out, the nearest such a box fits beside the anchor and the other
+clusters. The claim cannot be smaller than its chunks: every member's cells are in its cluster's claim, so no other
+cluster's bodies are laid out over that ground (D12; in a shared scene they would collide with it). What makes it
+smaller is fewer chunks in the ship's cluster, which is D45.
+
+**D45 Bare ground does not chain.** When a pass groups cells (§3), a cell that holds only bare containers (no entity in
+or among them, and nothing else) joins:
+
+- every group with something in a cell it touches (anything there may reach it before the next pass, a pass moving
+  nothing far);
+- otherwise, the bare cells it is joined to by the usual rules; and each such run of bare ground joins one group it
+  reaches, the one whose cluster already holds it when there is one. Two bare cells that each touch a different group
+  are not joined: nothing in either group stands within a cell of the other's ground.
+
+So a trail of leased ground between a town and a leaving ship no longer keeps them one cluster; a split comes when no
+cell is shared between the ground near the town and the ground near the ship (a chunk that straddles two cells shares
+one with its neighbour). A member's own cells always stay together. `PhysicsFrames.CutBridges` (internal) switches it
+off; `BridgesCut` counts the cuts.
+
+- *Safety:* the cut never separates two things that could touch before the next pass: a body's cell and every cell
+  touching it stay in one group, as D4 always kept them; only ground that nothing stands within a cell of is cut.
+- *NEB-517:* this is the part of the chain question that was about bare ground. A chain of occupied cells (a convoy, a
+  line of buildings) is still never cut (D5): its ends are still half its length from the bulk. Not closed.
+
+**What a ship's distance before it splits away is.** `OriginShiftThreshold` plus its distance from the bulk when the last
+shared cell lets go. With D5 alone that was the whole chain of leased ground; Holoverse's 10.8 and 11.6 km were that,
+with the box centre between ship and town. With D43 the ship carries all of it, so D45 is needed with it.
+
+**Measured** (scenario 97, `ConformanceClusterOriginTests.ATownIsNotMovedByAShipThatComesAndGoesAndALoneShipStaysNearItsClaim`,
+both scene modes alike: a town of twenty resting crates, three far yards, one ship that comes from 18 km with chunks
+leased under it, rests, leaves 18 km, comes back at 250 m/s and leaves again):
+
+| | Before (4d9e8510) | D43 only | D43 and D45 |
+|---|---|---|---|
+| Town's farthest from Unity's origin | 5,126 m | 8 m | 8 m |
+| Town against its own bound (threshold plus half its extent) | +3,071 m | under | under |
+| Origin shifts the town's bodies received, whole run | 10 (2 an arrival, 3 a departure) | 0 | 0 |
+| Ship on the last tick in the town's cluster | 5.3 km | 15.4 km | 12.35 km |
+| Lone ship from its claim's centre, at most | 3.2 km | 3.2 km | 3.2 km |
+| Lone ship from Unity's origin, at most | 11.6 km | 11.6 km | 11.6 km |
+| Resting crates woken, stepped | 0, 0 mm | 0, 0 mm | 0, 0 mm |
+
+Small clusters in frames of 4, 20 and 200 sit where D42's table says (measured again: the same to the metre).
 
 **Measured** (scenario 95, `ConformanceClusterOriginTests`, both scene modes; a planet frame, reach 3,072 m; a town
 of three resting crates; a ship dropping in 50 km away at 1,000 m/s, leasing a chunk with six colliders under it every
