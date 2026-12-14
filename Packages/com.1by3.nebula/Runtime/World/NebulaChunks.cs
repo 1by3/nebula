@@ -239,8 +239,14 @@ namespace Nebula.World
                 grid.TryCoordOf(chunk.RuntimeId, out cell);
                 var host = chunk.FixedParent;
                 // The point is in the chunk's space, the host's frame: simulation space on a worker, posed on a client.
-                var local = host.Frame == null ? point
-                    : PhysicsFrames.InSimulationPose(host) ? host.Frame.SimulationToLocal(point) : host.Frame.FromParent(point);
+                Vector3 local;
+                if (host.Frame == null) local = point;
+                else if (PhysicsFrames.InSimulationPose(host))
+                {
+                    // In the simulation space of the chunk's own cluster (docs/frame-clusters.md §5).
+                    using (PhysicsFrames.Enter(host.Frame.ClusterUnder(chunk.transform) ?? host.Frame.Cluster)) local = host.Frame.SimulationToLocalQuietFloat(point);
+                }
+                else local = host.Frame.FromParent(point);
                 return grid.Normalize(grid.CoordOfAbsolute(local)) == grid.Normalize(cell);
             }
             return true;

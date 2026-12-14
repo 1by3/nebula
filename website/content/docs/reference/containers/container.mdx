@@ -225,7 +225,7 @@ The space what this container holds lives in: its own frame when it has one, oth
 public Transform ContentRoot { get; }
 ```
 
-The transform what this container holds is parented under: the root of its physics frame when it has one ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root)), otherwise its own transform. Entities and fixed child containers hang here, so their local pose is their container-local pose either way.
+The transform what this container holds is parented under: the root of its physics frame when it has one ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root), the current cluster's, `docs/frame-clusters.md`), otherwise its own transform. Entities and fixed child containers hang here. Under a frame's root, read their container-local pose with [`NetworkIdentity.LocalPosition`](/docs/reference/core/network-identity#localposition) or [`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof), and place them with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach): on a worker the root's direct children carry the frame's floating origin, so their `localPosition` is container-local only while that origin is zero. A large frame on a worker has a root per cluster: use [`ContentRootAt`](#contentrootat) to find the one for a place.
 
 ### Frame [#frame]
 
@@ -280,6 +280,14 @@ public NetworkIdentity Carrier { get; }
 ```
 
 Dynamic containers: the entity carrying this container. Null for static ones.
+
+### RiderKey [#riderkey]
+
+```csharp
+public string RiderKey { get; set; } = "";
+```
+
+A carried box whose carrier is not persistent (a planet the game spawns again on every start): the stable key under which what rests in it is saved, and read back when the box is here again with authority (`docs/frame-clusters.md` D34). Empty (the default) takes the key of the chunk grid this box hosts, when it hosts one (`NebulaChunkedWorld.ActivateHostedGrid`), as `"host:" + gridKey`; with neither, what rests in it is saved with its pose only and is not brought back. Set it on every start, before anything in the box is saved, to the same value; a persistent carrier's own key is used instead.
 
 ### CarrierNetId [#carriernetid]
 
@@ -414,6 +422,14 @@ public static bool IsCarrierGeometry(Collider collider);
 ```
 
 Whether `collider` belongs to the carrier of a registered container (the hull of a vehicle, the floor of a lift).
+
+### ContentRootAt [#contentrootat]
+
+```csharp
+public Transform ContentRootAt(Double3 local);
+```
+
+[`ContentRoot`](#contentroot) for something that will stand at `local`, a point in this container's own coordinates: for a container with a physics frame, the root of the cluster that owns that point on this process (a new cluster when none is near it, on a worker, `docs/frame-clusters.md` §3); its own transform otherwise.
 
 ### IsCarriedBy [#iscarriedby]
 

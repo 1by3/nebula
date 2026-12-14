@@ -11,7 +11,49 @@ public sealed class PhysicsFrame
 
 A container's own physics frame: a local physics scene in which the container stands still (`docs/container-tree.md` §3). Everything the container holds is parented under [`Root`](#root), so in simulation space (every worker, and a client while it predicts) positions inside the frame are container-local and "down" is the container's own down.
 
+The frame is simulated in [`Clusters`](#clusters) (one for now, `docs/frame-clusters.md`). On a worker the root stays at the identity and each direct child of it carries the floating origin (D1), so read a pose in the frame with [`LocalOf`](#localof) and put something into it with [`Attach`](#attach) rather than through `localPosition` under the root.
+
 ## Properties
+
+### Clusters [#clusters]
+
+```csharp
+public IReadOnlyList<FrameCluster> Clusters { get; }
+```
+
+The clusters the frame is simulated in (`docs/frame-clusters.md`): one on a client and for any frame whose contents stay within [`ClusterReach`](#clusterreach) of each other; one for each far-apart group on a worker.
+
+### FarthestSimulated [#farthestsimulated]
+
+```csharp
+public double FarthestSimulated { get; }
+```
+
+Worker: how far from Unity's origin, in metres, the farthest body this worker simulates in the frame stood in its cluster's simulation space at the last cluster pass (the authoritative entities among and in its clusters' members). What a body's float precision follows: 0.12 mm of spacing to 2 km, 0.5 mm to 8 km, 4 mm at 50 km. See also [`FarthestInAnchor`](#farthestinanchor). `docs/frame-clusters.md` D37 says what Nebula holds it to; a game can show it in a dev command. 0 on a client and before the first pass.
+
+### FarthestInAnchor [#farthestinanchor]
+
+```csharp
+public double FarthestInAnchor { get; }
+```
+
+Worker: [`FarthestSimulated`](#farthestsimulated) for the frame's cluster that simulates the most (with one cluster, that one), which Nebula keeps within [`PhysicsFrames.OriginShiftThreshold`](/docs/reference/containers/physics-frames#originshiftthreshold) plus half the extent of what it simulates of Unity's origin (`docs/frame-clusters.md` D42). The other clusters sit at their places in the layout, a few lattice cells out. 0 on a client and before the first pass.
+
+### ClusterReach [#clusterreach]
+
+```csharp
+public float ClusterReach { get; set; } = 2048f;
+```
+
+The size of a cell of the cluster grid, in metres (`docs/frame-clusters.md` D3): two members closer than this are always simulated in the same cluster, and so in the same physics scene. Set it to the longest physical interaction in the frame: the longest ray cast, lag-compensated shot or physics sensor sweep. Clusters merge as soon as their cells touch and split only when two empty cells lie between their parts (D4). Default 2,048 m. A frame smaller than this never has a second cluster.
+
+### ClusterScenes [#clusterscenes]
+
+```csharp
+public ClusterScenes ClusterScenes { get; set; }
+```
+
+Whether this frame's clusters each simulate in a physics scene of their own (`Nebula.ClusterScenes.Separate`) or all share the frame's one scene, each in its own claim (`Nebula.ClusterScenes.Shared`, `docs/frame-clusters.md` D20). Starts at [`PhysicsFrames.DefaultClusterScenes`](/docs/reference/containers/physics-frames#defaultclusterscenes). Set it before the frame has a second cluster, for example in [`PhysicsFrames.Created`](/docs/reference/containers/physics-frames#created): once it has, a change is ignored with a warning. A frame with one cluster is the same in both modes.
 
 ### Owner [#owner]
 
@@ -27,7 +69,7 @@ The container that owns this frame.
 public Transform Root { get; }
 ```
 
-The frame root: every entity and fixed child container inside the frame hangs under it.
+The frame root: every entity and fixed child container inside the frame hangs under it. On a worker it stays at the identity pose and its direct children carry the floating origin; place things in the frame with [`Attach`](#attach) and read where they are with [`LocalOf`](#localof).
 
 ### Scene [#scene]
 
@@ -35,7 +77,7 @@ The frame root: every entity and fixed child container inside the frame hangs un
 public Scene Scene { get; }
 ```
 
-The Unity scene the frame simulates in; invalid in the Editor outside play mode without a test scene factory.
+The Unity scene the frame (its current cluster) simulates in; invalid in the Editor outside play mode without a test scene factory. In a frame whose clusters share a scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)), that one scene.
 
 ### PhysicsScene [#physicsscene]
 
@@ -43,7 +85,7 @@ The Unity scene the frame simulates in; invalid in the Editor outside play mode 
 public PhysicsScene PhysicsScene { get; }
 ```
 
-The frame's physics scene: where queries about anything inside the frame belong.
+The frame's physics scene: where queries about anything inside the frame belong. In a frame whose clusters share a scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)), that one scene, whatever cluster the caller works in.
 
 ### State [#state]
 
@@ -67,7 +109,7 @@ The frame's pose is driven by an entity (its carrier), so only that entity's aut
 public Vector3 Origin { get; }
 ```
 
-The frame's floating origin (`docs/container-tree.md` D19): the frame-local point that sits at Unity's origin in simulation space. Zero until the worker moves it with [`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin); a planet's frame is large, and physics a few thousand kilometres from Unity's origin would be imprecise. A client keeps one too, near what it predicts in the frame, by the same rule ([`PhysicsFrames.BeginSimulation`](/docs/reference/containers/physics-frames#beginsimulation)).
+The frame's floating origin (`docs/container-tree.md` D19): the frame-local point that sits at Unity's origin in simulation space. Zero until the worker moves it with [`PhysicsFrames.ShiftOrigin`](/docs/reference/containers/physics-frames#shiftorigin); a planet's frame is large, and physics a few thousand kilometres from Unity's origin would be imprecise. A client keeps one too, near what it predicts in the frame, by the same rule ([`PhysicsFrames.BeginSimulation`](/docs/reference/containers/physics-frames#beginsimulation)). Narrowed from the cluster's [`FrameCluster.Origin`](/docs/reference/containers/frame-cluster#origin), which is held in double.
 
 ### KeepOriginLevel [#keeporiginlevel]
 
@@ -83,7 +125,7 @@ The worker's automatic origin shifts ([`PhysicsFrames.AutoShift`](/docs/referenc
 public bool UseRenderOrigin { get; set; } = true;
 ```
 
-Whether this frame may be drawn about a render origin near the camera (D25). On by default; a game turns it off for a frame it poses itself. A frame whose content stays near its own origin (a ship's) never uses one whatever this says, as long as the anchor stays within [`PhysicsFrames.RenderOriginThreshold`](/docs/reference/containers/physics-frames#renderoriginthreshold).
+Whether a client may move this frame's origin ([`Origin`](#origin)) to follow its render anchor and what it predicts (`docs/frame-clusters.md` D29). On by default; with it off the client's origin stays at the frame's own (zero), and what stands far from it is drawn and predicted with a float's spacing at that distance (a centimetre 200 km out). A frame whose content stays near its own origin (a ship's) never moves it either way.
 
 ### RenderOrigin [#renderorigin]
 
@@ -91,7 +133,7 @@ Whether this frame may be drawn about a render origin near the camera (D25). On 
 public Vector3 RenderOrigin { get; }
 ```
 
-The frame-local point the frame is drawn about on a rendering client (D25): zero while the render anchor is near the frame's own origin, else the anchor's frame-local position snapped to [`PhysicsFrames.RenderOriginStep`](/docs/reference/containers/physics-frames#renderoriginstep). Always zero on a worker.
+The frame-local point the frame is drawn about on a rendering client: its origin ([`Origin`](#origin)), narrowed, which a client keeps near its render anchor by the worker's rule ([`PhysicsFrames.OriginShiftThreshold`](/docs/reference/containers/physics-frames#originshiftthreshold), [`PhysicsFrames.OriginShiftStep`](/docs/reference/containers/physics-frames#originshiftstep), `docs/frame-clusters.md` D29). Always zero on a worker.
 
 ### RenderPosition [#renderposition]
 
@@ -99,7 +141,7 @@ The frame-local point the frame is drawn about on a rendering client (D25): zero
 public Vector3 RenderPosition { get; }
 ```
 
-Where the frame is drawn: its carrier's position as [`PhysicsFrames.PoseForRender`](/docs/reference/containers/physics-frames#poseforrender) last posed it (on a worker, and before the first pose, the carrier's current one). Read this rather than `Root.position`, which under a render origin is composed in float through the turned origin.
+Where the frame is drawn: its carrier's position as [`PhysicsFrames.PoseForRender`](/docs/reference/containers/physics-frames#poseforrender) last posed it (on a worker, and before the first pose, the carrier's current one). Read this rather than `Root.position`, which on a client is composed in float through the turned origin (D29).
 
 ### RenderRotation [#renderrotation]
 
@@ -119,23 +161,61 @@ The frame's scale as drawn (see [`RenderPosition`](#renderposition)): the carrie
 
 ## Events
 
+### ClusterChanged [#clusterchanged]
+
+```csharp
+public event Action<FrameCluster, FrameCluster> ClusterChanged;
+```
+
+Raised on a worker after members of this frame moved from one cluster to another (a merge, a split, or a member placed far away), with the cluster they left and the one they joined. Whatever moved changed physics scene and simulation space; Nebula has already shifted the moved entities' pose history and called [`NetworkBehaviour.OnOriginShifted`](/docs/reference/core/network-behaviour#onoriginshifted) and [`NetworkBehaviour.OnPhysicsSceneChanged`](/docs/reference/core/network-behaviour#onphysicsscenechanged) on them.
+
 ### Shifted [#shifted]
 
 ```csharp
 public event Action<Vector3> Shifted;
 ```
 
-Raised after this frame's origin moved: the delta every cached simulation-space position of this frame gets (pose history, interpolation buffers and game caches are moved by Nebula for its own entities).
+Raised after this frame's origin moved: the delta every cached simulation-space position of this frame gets (pose history, interpolation buffers and game caches are moved by Nebula for its own entities), and every `localPosition` of a member (a direct child of the root) got. On a worker, and on a client as its render anchor travels (`docs/frame-clusters.md` D29).
 
 ## Methods
+
+### ClusterOf [#clusterof]
+
+```csharp
+public FrameCluster ClusterOf(Component c);
+```
+
+The cluster `c` is simulated in, in this frame: the cluster it hangs under, or for something in a frame inside this one (a crate in a ship standing on a planet), the cluster its outermost carrier in this frame hangs under. Null when it is not in this frame.
+
+### ClusterAt [#clusterat]
+
+```csharp
+public FrameCluster ClusterAt(Double3 frameLocal);
+```
+
+The cluster that owns the cell (a cube of [`ClusterReach`](#clusterreach)) holding the frame-local point `frameLocal`, else one that owns a cell touching it; null when no cluster is near it. What a new member placed there joins.
 
 ### LocalToSimulation [#localtosimulation]
 
 ```csharp
 public Vector3 LocalToSimulation(Vector3 local);
+public Vector3 LocalToSimulation(Double3 local);
 ```
 
-A frame-local position (container-local) where it sits in simulation space right now.
+A frame-local position (container-local) where it sits in simulation space right now. Inside a worker's callback for an entity, in the simulation space of that entity's cluster ([`PhysicsFrames.Current`](/docs/reference/containers/physics-frames#current)). Outside one, in the space of the cluster that has a cell within half of [`ClusterReach`](#clusterreach) of the point; for a point near no cluster, a worker reserves a place for it (a claim with no cluster or scene until something arrives, released after a few passes if nothing comes, at most [`PhysicsFrames.ReservationCap`](/docs/reference/containers/physics-frames#reservationcap) a frame), so whatever is then put at the returned position stands at `local` (`docs/frame-clusters.md` D12, 8e). To ask without reserving, call [`TryLocalToSimulation`](#trylocaltosimulation).
+
+### TryLocalToSimulation [#trylocaltosimulation]
+
+```csharp
+public bool TryLocalToSimulation(Double3 frameLocal, out Vector3 position);
+```
+
+[`LocalToSimulation`](#localtosimulation) without reserving anything: true, with the position, when a cluster owns the point (the current one inside a callback; outside one, a cluster with a cell within half of [`ClusterReach`](#clusterreach) of it, or a place already reserved for it); false when none does, and then `position` is the point read through the primary cluster, which is not where something put there would stand. Use it to ask about many far points (spawn candidates across a planet) without making a reservation for each; call [`LocalToSimulation`](#localtosimulation) for the one you then use. A frame of one cluster that cannot have more (a client) answers every point.
+
+| Parameter | Description |
+| --- | --- |
+| `frameLocal` | A point in the frame's own coordinates. |
+| `position` | Where the point is in simulation space, when the result is true. |
 
 ### SimulationToLocal [#simulationtolocal]
 
@@ -143,7 +223,116 @@ A frame-local position (container-local) where it sits in simulation space right
 public Vector3 SimulationToLocal(Vector3 position);
 ```
 
-A simulation-space position inside this frame as a frame-local (container-local) one.
+A simulation-space position inside this frame as a frame-local (container-local) one. Inside a worker's callback for an entity, read in the space of that entity's cluster; outside one, in the space of the cluster whose claim holds the position ([`ClusterAtSimulation`](#clusteratsimulation)).
+
+### SimulationToLocalPrecise [#simulationtolocalprecise]
+
+```csharp
+public Double3 SimulationToLocalPrecise(Vector3 position);
+```
+
+[`SimulationToLocal`](#simulationtolocal) in double: a simulation-space position inside this frame as an exact frame-local one, wherever in the frame it is.
+
+### ClusterAtSimulation [#clusteratsimulation]
+
+```csharp
+public FrameCluster ClusterAtSimulation(Vector3 position);
+```
+
+The cluster a simulation-space position of this frame belongs to. On a worker, each cluster of a frame takes its own region of simulation space (its claim, `docs/frame-clusters.md` D12), so a position names one cluster: the one whose claim holds it, or for a position in no claim, the nearest claim's (a development build warns once per call site). Inside a callback for an entity, the position is in that entity's cluster's space, and the answer is that cluster. With one cluster, it.
+
+| Parameter | Description |
+| --- | --- |
+| `position` | A position in simulation space, such as a `transform.position` of something in the frame. |
+
+### PhysicsSceneAt [#physicssceneat]
+
+```csharp
+public PhysicsScene PhysicsSceneAt(Vector3 position);
+```
+
+The physics scene that simulates `position` ([`ClusterAtSimulation`](#clusteratsimulation)): where a ray cast or overlap test from that position belongs. In a frame whose clusters share a scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)), that one scene for any position.
+
+| Parameter | Description |
+| --- | --- |
+| `position` | A position in simulation space, such as a `transform.position` of something in the frame. |
+
+### ClaimExit [#claimexit]
+
+```csharp
+public float ClaimExit(Vector3 origin, Vector3 direction);
+```
+
+How far, in metres, a query from `origin` along `direction` may reach and stay in the region of simulation space its cluster claims (`docs/frame-clusters.md` D12, D20): pass the smaller of this and the query's own length as its maximum distance, and it can never touch another cluster's colliders, even in a frame whose clusters share one scene ([`ClusterScenes`](/docs/reference/containers/cluster-scenes)). The cluster is the current one inside a callback for an entity, else the one whose claim holds `origin`, else the nearest. From a point a little outside its claim (a fast mover before the next pass grows it), the region is the claim widened by half of [`ClusterReach`](#clusterreach), which still meets no other cluster's cells. A frame with one cluster has no claims: `float.PositiveInfinity`. Allocates nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `origin` | Where the query starts, in simulation space (a `transform.position` of something in the frame). |
+| `direction` | Its direction, any length but zero. |
+
+**Returns:** The distance to the edge of the region, or 0 from a point far outside every claim.
+
+### Raycast [#raycast]
+
+```csharp
+public bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance, int layerMask = Physics.DefaultRaycastLayers, QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal);
+```
+
+A ray cast in [`PhysicsSceneAt`](#physicssceneat) of `origin`, bounded by `maxDistance` and by [`ClaimExit`](#claimexit): it sees only the cluster it starts in.
+
+| Parameter | Description |
+| --- | --- |
+| `origin` | Where the ray starts, in simulation space. |
+| `direction` | Its direction. |
+| `hit` | The first hit, if any. |
+| `maxDistance` | The ray's own length. |
+| `layerMask` | The layers it hits. |
+| `triggers` | Whether it hits triggers. |
+
+**Returns:** Whether it hit something.
+
+### SphereCast [#spherecast]
+
+```csharp
+public bool SphereCast(Vector3 origin, float radius, Vector3 direction, out RaycastHit hit, float maxDistance, int layerMask = Physics.DefaultRaycastLayers, QueryTriggerInteraction triggers = QueryTriggerInteraction.UseGlobal);
+```
+
+A sphere cast in [`PhysicsSceneAt`](#physicssceneat) of `origin`, bounded by `maxDistance` and by [`ClaimExit`](#claimexit) less the radius: it sees only the cluster it starts in.
+
+| Parameter | Description |
+| --- | --- |
+| `origin` | The centre of the sphere at the start, in simulation space. |
+| `radius` | The sphere's radius. |
+| `direction` | Its direction. |
+| `hit` | The first hit, if any. |
+| `maxDistance` | The cast's own length. |
+| `layerMask` | The layers it hits. |
+| `triggers` | Whether it hits triggers. |
+
+**Returns:** Whether it hit something.
+
+### LocalOf [#localof]
+
+```csharp
+public Double3 LocalOf(Transform t);
+```
+
+Where `t` stands in this frame's own (frame-local, container-local) coordinates, in double. Composed from the local poses between it and the frame's root when it hangs under the root, as everything the frame holds does, so it is exact at any distance from the frame's centre and the same on a worker and on a client, at either pose of the root. Something not under the root is read through the frame's simulation pose, or its drawn pose on a client that is drawing the frame.
+
+### Attach [#attach]
+
+```csharp
+public void Attach(Transform t, Double3 frameLocal, Quaternion localRotation);
+public void Attach(Transform t, Double3 frameLocal);
+```
+
+Put `t` in this frame at the frame-local point `frameLocal`, turned by `localRotation` in the frame's axes: it is parented under the frame's root (and moved into the frame's scene first when it is in another), as a member of the cluster that holds that place, and moves with it. This is what a game uses to put content into a frame, instead of parenting under [`Root`](#root) and writing a frame-local `localPosition`, which is right only while the frame's origin is zero (a ship's frame): on a worker the root's direct children carry the floating origin (`docs/frame-clusters.md` D1). The point is kept exactly, so an origin shift puts `t` back at it and [`LocalOf`](#localof) reads it back exactly, as long as nothing else has moved `t` since.
+
+| Parameter | Description |
+| --- | --- |
+| `t` | What to put in the frame. Its children come with it. |
+| `frameLocal` | Where, in the frame's own coordinates. |
+| `localRotation` | Its rotation in the frame's axes. |
 
 ### LocalToRender [#localtorender]
 

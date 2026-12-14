@@ -6,7 +6,7 @@ description: "The physics frames this process holds, one per container with Cont
 <div className="text-sm text-fd-muted-foreground">Static class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/PhysicsFrames.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/PhysicsFrames.cs)</div>
 
 ```csharp
-public static class PhysicsFrames
+public static partial class PhysicsFrames
 ```
 
 The physics frames this process holds, one per container with [`Container.OwnPhysicsFrame`](/docs/reference/containers/container#ownphysicsframe) (`docs/container-tree.md` §3): scene lifetime and pooling, interior colliders, frame state, conversion between spaces, the crossing policy, and — on a client — composing the frames into one rendered world.
@@ -16,10 +16,18 @@ The physics frames this process holds, one per container with [`Container.OwnPhy
 ### PoolSize [#poolsize]
 
 ```csharp
-public static int PoolSize = 8;
+public static int PoolSize = 32;
 ```
 
 How many emptied frame scenes are kept for reuse, so a carrier spawning and despawning does not create and unload a scene each time (D13).
+
+### DefaultClusterScenes [#defaultclusterscenes]
+
+```csharp
+public static ClusterScenes DefaultClusterScenes = ClusterScenes.Separate;
+```
+
+The [`PhysicsFrame.ClusterScenes`](/docs/reference/containers/physics-frame#clusterscenes) a frame starts with (`docs/frame-clusters.md` D20): [`ClusterScenes.Separate`](/docs/reference/containers/cluster-scenes#separate) unless changed. Set it before frames are created; a frame created earlier keeps what it had.
 
 ### ClonesVisited, ClonesReposed [#clonesvisited-clonesreposed]
 
@@ -53,26 +61,29 @@ The grid a moved origin snaps to, in metres, so two workers that shift for the s
 ### RenderOriginThreshold [#renderoriginthreshold]
 
 ```csharp
+[Obsolete("A client's frame is drawn about its origin, which follows the render anchor by OriginShiftThreshold (docs/frame-clusters.md D29). This does nothing.")]
 public static float RenderOriginThreshold = 256f;
 ```
 
-How far (metres) the render anchor may be from a frame's own origin, and later from its render origin, before the frame is drawn about a render origin near the anchor (D25). Small, so that what the frame's turn multiplies stays a few hundred metres long: a float rotation turns 2 km with a few tenths of a millimetre of rounding. A ship's frame, with the anchor aboard, never needs one. `float.PositiveInfinity` turns render origins off.
+No longer used (NEB-509): a client's frame is drawn about its origin, which follows the render anchor by the worker's rule ([`OriginShiftThreshold`](#originshiftthreshold), `docs/frame-clusters.md` D29). Setting it does nothing.
 
 ### RenderOriginStep [#renderoriginstep]
 
 ```csharp
+[Obsolete("A client's frame is drawn about its origin, which snaps to OriginShiftStep (docs/frame-clusters.md D29). This does nothing.")]
 public static float RenderOriginStep = 128f;
 ```
 
-The grid a render origin snaps to (metres), so it moves only as the anchor travels.
+No longer used (NEB-509): see [`OriginShiftStep`](#originshiftstep). Setting it does nothing.
 
 ### ShiftChildrenWhileDrawing [#shiftchildrenwhiledrawing]
 
 ```csharp
+[Obsolete("A client's frame members carry the frame's origin, so nothing under a frame moves while cameras draw (docs/frame-clusters.md D29). This does nothing.")]
 public static bool ShiftChildrenWhileDrawing = true;
 ```
 
-While cameras draw, a frame drawn about a render origin has its -O moved from its root down to the root's direct children (D25): the root at zero under the pivot, each child at its own offset less O. Unity composes a pose from the leaf up, so with -O on the root, a body moving in a chunk 200 km out added its offset to the chunk's in float before -O was met, and rounded by a centimetre, differently every frame. With the children shifted, every sum stays a few hundred metres long. Everything is put back exactly when drawing ends, so no game code, and nothing Nebula reads (interpolation, prediction, the wire), sees the shifted poses. On by default; turn it off if your game draws outside Unity's camera callbacks.
+No longer used (NEB-509): a client's frame members carry the frame's origin, as a worker's do, so nothing is moved under a frame while cameras draw (`docs/frame-clusters.md` D29). Setting it does nothing.
 
 ### HoldThroughFixedSteps [#holdthroughfixedsteps]
 
@@ -81,6 +92,30 @@ public static bool HoldThroughFixedSteps = true;
 ```
 
 Client: whether a frame held at its simulation pose by a prediction step in `FixedUpdate` stays there through the rest of the frame's fixed steps, and goes back to its render pose once, as the frame's `PreUpdate` starts (NEB-445). A client whose frame rate is below its tick rate runs several fixed steps a frame, and each moved the frame twice. While held, scripts' `FixedUpdate` and the physics step see the predicting frame at its simulation pose ([`InSimulationPose`](#insimulationpose) is true for it): what they read and cast in the frame through its own objects agrees, but a ray from the camera does not meet the frame where it is drawn. Turn this off if your game casts into a frame in render coordinates during `FixedUpdate`; the frame then goes back after each `NebulaClient.FixedUpdate`. `Update`, `LateUpdate` and drawing see every frame at its render pose either way. While it is on, `NebulaClient` also replays a correction of its pawn in a frame in the next fixed step's hold instead of in `Update`, so a frame moves at most once into its simulation pose and once back each rendered frame, whatever the correction rate.
+
+### ReservationCap [#reservationcap]
+
+```csharp
+public static int ReservationCap = 64;
+```
+
+The most reservations a frame holds at once ([`PhysicsFrame.LocalToSimulation`](/docs/reference/containers/physics-frame#localtosimulation) for points near no cluster). Past it, the least recently used one goes, and a position converted for it is then read through the nearest claim, with the warning for a position in no cluster's region. 64 by default.
+
+### ClusterPassTicks [#clusterpassticks]
+
+```csharp
+public static int ClusterPassTicks = 8;
+```
+
+How often, in worker ticks, each frame's clusters are brought up to date ([`ClusterPass`](#clusterpass)): members regrouped, clusters merged and split, origins moved. Default 8.
+
+### ClusterExtentWarning [#clusterextentwarning]
+
+```csharp
+public static float ClusterExtentWarning = 16384f;
+```
+
+The cluster size, in metres, past which the worker warns ([`LargestClusterExtent`](#largestclusterextent)): 16 km, where floats are 2 mm apart at the ends.
 
 ## Properties
 
@@ -114,7 +149,31 @@ This process renders frames: a client, whose frame roots are posed at each frame
 public static Transform RenderAnchor { get; set; }
 ```
 
-What frames are drawn about on a client (D25): a frame whose content is drawn far from its own origin is posed about a point near this transform, so what is near it is composed without rounding through the frame's turn times a far offset. Set it to the camera when the camera can be far from the content anchor; null (the default) uses the client's content anchor (`NebulaClient.ActiveContentAnchor`: the local pawn, or whatever `NebulaClient.SetContentAnchor` was given).
+What a client keeps each frame's origin near (`docs/frame-clusters.md` D29): once this transform is more than [`OriginShiftThreshold`](#originshiftthreshold) from a frame's origin, and inside the frame's container, the origin moves to it, snapped to [`OriginShiftStep`](#originshiftstep), and the frame's members are posed again about it, so what is near it is drawn and predicted without rounding through a far offset. Set it to the camera when the camera can be far from the content anchor; null (the default) uses the client's content anchor (`NebulaClient.ActiveContentAnchor`: the local pawn, or whatever `NebulaClient.SetContentAnchor` was given).
+
+### Current [#current]
+
+```csharp
+public static FrameCluster Current { get; }
+```
+
+The cluster the frame-wide members of its frame ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root), [`PhysicsFrame.Scene`](/docs/reference/containers/physics-frame#scene), [`PhysicsFrame.PhysicsScene`](/docs/reference/containers/physics-frame#physicsscene), [`PhysicsFrame.Origin`](/docs/reference/containers/physics-frame#origin), the conversions) answer for, and of every frame around it for the cluster its carrier stands in (`docs/frame-clusters.md` D7). A worker sets it around every callback it makes for an entity ([`NetworkBehaviour.NetworkTick`](/docs/reference/core/network-behaviour#networktick), [`NetworkBehaviour.RemoteTick`](/docs/reference/core/network-behaviour#remotetick), RPC handlers, [`NetworkBehaviour.OnOriginShifted`](/docs/reference/core/network-behaviour#onoriginshifted), spawn and despawn, the crossing policy, handover) to the cluster the entity is in, so a behaviour that works on its own entity and what is near it reads the right scene and origin without naming one. Null outside those callbacks: a frame then answers for its cluster with the most authoritative entities. Always null on a client, which keeps one cluster per frame.
+
+### LargestClusterExtent [#largestclusterextent]
+
+```csharp
+public static double LargestClusterExtent { get; }
+```
+
+The largest cluster on this worker at the last pass: the longest side, in metres, of the box around one cluster's members (`docs/frame-clusters.md` D5). A cluster is never cut, so a chain of members closer than [`PhysicsFrame.ClusterReach`](/docs/reference/containers/physics-frame#clusterreach) to each other is one long cluster, simulated less precisely at its ends; this makes that case visible. Past [`ClusterExtentWarning`](#clusterextentwarning) the worker logs a warning, at most once a minute per frame.
+
+### FarthestSimulated [#farthestsimulated]
+
+```csharp
+public static double FarthestSimulated { get; }
+```
+
+Worker: the largest [`PhysicsFrame.FarthestSimulated`](/docs/reference/containers/physics-frame#farthestsimulated) of any frame at the last pass, in metres: how far from Unity's origin anything this worker simulates in a physics frame stands (`docs/frame-clusters.md` D37).
 
 ## Events
 
@@ -165,9 +224,10 @@ A velocity of a body at `point` (in space `from`) expressed in space `to`: rotat
 
 ```csharp
 public static void ShiftOrigin(PhysicsFrame frame, Vector3 origin);
+public static void ShiftOrigin(PhysicsFrame frame, Double3 origin);
 ```
 
-Move `frame`'s floating origin to the frame-local point `origin` (D19): its root, and with it everything in the frame, moves in simulation space so that point sits at Unity's origin. Frame-local coordinates do not change, so nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved with it, and [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) reports the delta for anything else. Worker only: a client renders every frame at its world pose.
+Move `frame`'s floating origin to the frame-local point `origin` (D19): everything in the frame moves in simulation space so that point sits at Unity's origin. The frame's root stays at the identity; each of its direct children is posed again about the new origin (`docs/frame-clusters.md` D1), from its exact frame-local point when it was placed with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach). Frame-local coordinates do not change, so nothing on the wire does. The pose history and interpolation buffers of the entities in the frame are moved with it, and [`PhysicsFrame.Shifted`](/docs/reference/containers/physics-frame#shifted) reports the delta for anything else. A client moves its own origin as its render anchor travels (`docs/frame-clusters.md` D29); one moved here on a client is drawn about the new origin, and moved again by the client's rule once the anchor is beyond [`OriginShiftThreshold`](#originshiftthreshold) from it.
 
 ### CommonSpace [#commonspace]
 
@@ -240,7 +300,7 @@ Whether `space`'s frame root is at its simulation pose right now (the identity l
 public static void PoseForRender();
 ```
 
-Client: put every frame root at its frame's world pose, outermost frames first, so the camera sees one world. Called by [`NebulaClient`](/docs/reference/client/nebula-client) every rendered frame after remote entities were interpolated, and after every origin shift of the scope (`RuntimeGrid.ShiftOrigin`, `RuntimeGrid.ShiftOriginTo`), so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation pose. A frame drawn far from its own origin is posed about a render origin (D25).
+Client: put every frame at its world pose, outermost frames first, so the camera sees one world. Called by [`NebulaClient`](/docs/reference/client/nebula-client) every rendered frame after remote entities were interpolated, and after every origin shift of the scope (`RuntimeGrid.ShiftOrigin`, `RuntimeGrid.ShiftOriginTo`), so what stands in a frame moves with the origin at once. A frame that is simulating (a prediction step) is left at its simulation pose. Each frame's origin first follows the render anchor ([`RenderAnchor`](#renderanchor), D29), except right after a prediction step or a scope shift moved it, when the anchor (a camera placed in `LateUpdate`) may not have caught up: the origin moves at most once a frame (NEB-519).
 
 ### BeginSimulation [#beginsimulation]
 
@@ -249,7 +309,7 @@ public static void BeginSimulation(Container space);
 public static void BeginSimulation(Container space, Transform predicted);
 ```
 
-Client: put `space`'s frame root at its simulation pose for a prediction step, so the predicted pawn simulates exactly as its worker does (D11): the identity less the frame's floating origin. Pair with [`EndSimulation`](#endsimulation). [`BeginSimulation`](#beginsimulation) first moves that origin near what is predicted.
+Client: put `space`'s frame at its simulation pose for a prediction step, so the predicted pawn simulates exactly as its worker does (D11): the pivot at the identity, the root at the identity under it, the members about the frame's floating origin as they always are (D29). Pair with [`EndSimulation`](#endsimulation). [`BeginSimulation`](#beginsimulation) first moves that origin near what is predicted.
 
 ### EndSimulation [#endsimulation]
 
@@ -267,3 +327,78 @@ public static void ReleaseSimulationPose();
 ```
 
 Client: put a frame held at its simulation pose ([`EndSimulation`](#endsimulation)) back at its render pose. Does nothing when no frame is held.
+
+### IsReentry [#isreentry]
+
+```csharp
+public static bool IsReentry(Component c);
+```
+
+Whether `c` is reporting contacts again because its entity just changed cluster (`docs/frame-clusters.md` D10): true during the worker tick of the change and the tick after it. Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body moves to another physics scene, for everything it was already touching; a handler that must act once per real entry (a damage zone, a pickup) ignores the call while this is true. In a frame whose clusters share a scene ([`ClusterScenes.Shared`](/docs/reference/containers/cluster-scenes#shared)) a cluster change is a re-pose within the scene, which raises nothing again (D20), so this stays false.
+
+| Parameter | Description |
+| --- | --- |
+| `c` | The entity, or any component on it or under it. |
+
+### Near [#near]
+
+```csharp
+public static NearScope Near(Component thing);
+public static NearScope Near(PhysicsFrame frame, Double3 frameLocal);
+```
+
+Work near `thing` from code that runs outside its callbacks (a manager on [`NebulaWorker`](/docs/reference/worker/nebula-worker)'s tick, a spawner): until the returned scope is disposed, every frame-wide member ([`PhysicsFrame.Root`](/docs/reference/containers/physics-frame#root), [`PhysicsFrame.Scene`](/docs/reference/containers/physics-frame#scene), [`PhysicsFrame.PhysicsScene`](/docs/reference/containers/physics-frame#physicsscene), [`PhysicsFrame.Origin`](/docs/reference/containers/physics-frame#origin)) and every conversion answers for the cluster `thing` is simulated in, exactly as inside that entity's own callback (`docs/frame-clusters.md` D7). Use it in a `using` statement or declaration; scopes nest, and disposing one puts back the cluster that was current before it. Allocates nothing.
+
+For something in no physics frame, or on a client (which keeps one cluster per frame), the scope does nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `thing` | An entity, or any component on something in a frame (a member, a child of one, an object put in with [`PhysicsFrame.Attach`](/docs/reference/containers/physics-frame#attach)). |
+
+### Offset [#offset]
+
+```csharp
+public static Vector3 Offset(Component from, Component to);
+public static Vector3 Offset(Component from, PhysicsFrame frame, Double3 frameLocal);
+```
+
+The vector from `from` to `to`, taken in double between their frame positions and returned in `from`'s simulation space: `from.transform.position + Offset(from, to)` is where `to` is from `from`'s point of view, and the vector's direction and length are right at any separation, whichever clusters the two are in (`docs/frame-clusters.md` D8). The two may be in different frames of one scope (a crew member in a ship on a planet and something on the ground): each frame's pose is its carrier's as this process has it. Use it wherever game code would subtract two `transform.position`s. Allocates nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `from` | What the vector starts at: an entity or any component on something. |
+| `to` | What it ends at. |
+
+### Distance [#distance]
+
+```csharp
+public static double Distance(Component a, Component b);
+public static double Distance(Component a, PhysicsFrame frame, Double3 frameLocal);
+```
+
+The distance between `a` and `b`, in metres, taken in double between their frame positions (see [`Offset`](#offset)): right at any separation and across clusters and frames. Allocates nothing.
+
+| Parameter | Description |
+| --- | --- |
+| `a` | One thing: an entity or any component on something. |
+| `b` | The other. |
+
+## Nested types
+
+### NearScope [#nearscope]
+
+```csharp
+public struct NearScope : IDisposable
+```
+
+What [`Near`](#near) and [`Near`](#near) return: while it is open, the cluster it names is [`Current`](#current), as inside that entity's callback. Disposing it puts the previous current cluster back; a second `Dispose` does nothing. Use it in a `using` statement. A default (empty) scope changes nothing.
+
+#### Methods
+
+##### Dispose [#dispose]
+
+```csharp
+public void Dispose();
+```
+
+Put back the current cluster this scope replaced. Does nothing the second time, or for an empty scope.

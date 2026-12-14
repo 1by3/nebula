@@ -1,0 +1,19 @@
+---
+title: "ClusterScenes"
+description: "Where a physics frame's clusters simulate (PhysicsFrame.ClusterScenes, docs/frame-clusters.md D20)."
+---
+
+<div className="text-sm text-fd-muted-foreground">Enum in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/PhysicsFrames.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/PhysicsFrames.cs)</div>
+
+```csharp
+public enum ClusterScenes
+```
+
+Where a physics frame's clusters simulate ([`PhysicsFrame.ClusterScenes`](/docs/reference/containers/physics-frame#clusterscenes), `docs/frame-clusters.md` D20). A frame with one cluster is the same in both.
+
+## Members
+
+| Name | Value | Description |
+| --- | --- | --- |
+| <span id="separate"></span>`Separate` |  | Each cluster in a physics scene of its own: a cluster is isolated from the others by its scene. A worker steps one scene per cluster, and a member that changes cluster moves scene, which its behaviours hear in [`NetworkBehaviour.OnPhysicsSceneChanged`](/docs/reference/core/network-behaviour#onphysicsscenechanged). |
+| <span id="shared"></span>`Shared` |  | Every cluster in the frame's one physics scene, each in its own claim of simulation space: a cluster is isolated from the others by distance alone (at least [`PhysicsFrame.ClusterReach`](/docs/reference/containers/physics-frame#clusterreach) between any two clusters' cells). A worker steps one scene per frame; a member that changes cluster is re-parented and re-posed in place, and [`NetworkBehaviour.OnPhysicsSceneChanged`](/docs/reference/core/network-behaviour#onphysicsscenechanged) never fires. Bound every query, or clamp it with [`PhysicsFrame.ClaimExit`](/docs/reference/containers/physics-frame#claimexit). |

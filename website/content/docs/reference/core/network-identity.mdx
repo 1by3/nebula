@@ -336,6 +336,14 @@ public Double3 ScopePositionPrecise { get; }
 
 Where the entity stands in its scope's own space, composed in double from its pose in its frame and the frames' poses ([`PhysicsFrames.ConvertLocal`](/docs/reference/containers/physics-frames#convertlocal)): [`ToScope`](#toscope) of its position without the float rounding of a frame far from the scope's origin. What a translation between two scopes is worked out from ([`NebulaWorker.TryCommitTransfers`](/docs/reference/worker/nebula-worker#trycommittransfers)).
 
+### FramePosition [#frameposition]
+
+```csharp
+public Double3 FramePosition { get; }
+```
+
+Where the entity stands in its [`Space`](#space)'s frame, in that frame's own (frame-local) coordinates, in double ([`PhysicsFrame.LocalOf`](/docs/reference/containers/physics-frame#localof)): composed from the local poses under the frame's root, so it is exact however far from the frame's centre the entity is (a player in a chunk 200 km out on a planet), and the same on a worker and on a client. An entity in no frame reads its position in its scope's own space, composed the same way from the local poses up to its scene.
+
 ### ContainerIndex [#containerindex]
 
 ```csharp
@@ -500,6 +508,22 @@ public uint NewestAvailableTick { get; }
 ```
 
 The newest tick [`StateAt`](#stateat) can answer for, or 0 when nothing is recorded.
+
+### ChangedClusterAtTick [#changedclusterattick]
+
+```csharp
+public uint ChangedClusterAtTick { get; }
+```
+
+The worker tick at which this entity last moved from one cluster of its frame to another (`docs/frame-clusters.md` D10): its bodies changed physics scene, and Unity reports their contacts again on the next step. Meaningful once [`HasChangedCluster`](#haschangedcluster) is true; [`PhysicsFrames.IsReentry`](/docs/reference/containers/physics-frames#isreentry) reads it.
+
+### HasChangedCluster [#haschangedcluster]
+
+```csharp
+public bool HasChangedCluster { get; }
+```
+
+Whether this entity has ever changed cluster on this process ([`ChangedClusterAtTick`](#changedclusterattick)).
 
 ### HasMaps [#hasmaps]
 
@@ -766,6 +790,21 @@ Authority: put the entity at a pose given in `frame`'s frame-local coordinates (
 | `frame` | The framed container ([`Container.OwnPhysicsFrame`](/docs/reference/containers/container#ownphysicsframe)) whose coordinates the pose is in, or null for the scope's own space. |
 | `localPosition` | The position in the frame's own coordinates ([`PhysicsFrame.SimulationToLocal`](/docs/reference/containers/physics-frame#simulationtolocal), independent of its floating origin). |
 | `localRotation` | The rotation in the frame's coordinates. |
+
+### PlaceAtAbsolute [#placeatabsolute]
+
+```csharp
+public bool PlaceAtAbsolute(Double3 absolute, Quaternion rotation);
+```
+
+Authority: put the entity at an absolute point of its scope (a warp drop-out, a respawn, a saved place), in the deepest container holding it, frames entered (`docs/frame-clusters.md` D33). The container is set before the pose is written, and the pose goes in composed in double, so it is exact however far the point is from where the entity stood. In a scope simulated in clusters the point is read about the cluster that owns it (the claim that holds it, or one reserved there), where [`PlaceInScope`](#placeinscope) with a point from [`ContainerRegistry.ToFrame`](/docs/reference/containers/container-registry#toframe) would read it about the entity's own cluster and land somewhere else. False when no container holds the point (no chunk leased there yet): the entity is left as it was; lease the place and try again. On a client, where frames are drawn rather than simulated, only the pose is written and the answer is true.
+
+| Parameter | Description |
+| --- | --- |
+| `absolute` | The point in the scope's absolute coordinates. |
+| `rotation` | The rotation in the scope's own space. |
+
+**Returns:** Whether the entity was placed.
 
 ### SetCarriedActive [#setcarriedactive]
 

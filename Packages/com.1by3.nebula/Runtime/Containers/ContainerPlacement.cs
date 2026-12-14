@@ -158,6 +158,18 @@ namespace Nebula
         public static ContainerPlacement Child(string parentId, Vector3 localCenter, Vector3 size, ContainerAuthority authority = ContainerAuthority.Auto) =>
             new ContainerPlacement { ParentId = parentId ?? "", Center = Double3.From(localCenter), Size = size, Authority = authority };
 
+        /// <summary>
+        /// A child box centred at <paramref name="localCenter"/>, given in double, in <paramref name="parentId"/>'s frame:
+        /// for a child far from its parent's origin (a chunk of a hosted grid 10^9 m out, where a float is 64 m apart),
+        /// whose centre a <see cref="Vector3"/> would round. The lease row carries the centre in double either way.
+        /// </summary>
+        /// <param name="parentId">The parent container's control-plane id.</param>
+        /// <param name="localCenter">The box's centre in the parent's frame-local coordinates.</param>
+        /// <param name="size">The box's size.</param>
+        /// <param name="authority">Who simulates what stands in the box.</param>
+        public static ContainerPlacement Child(string parentId, Double3 localCenter, Vector3 size, ContainerAuthority authority = ContainerAuthority.Auto) =>
+            new ContainerPlacement { ParentId = parentId ?? "", Center = localCenter, Size = size, Authority = authority };
+
         /// <summary>The same placement with its own physics frame.</summary>
         public ContainerPlacement WithPhysicsFrame(FrameInterestMode interest = FrameInterestMode.WithCarrier, float approachMargin = 0f)
         {

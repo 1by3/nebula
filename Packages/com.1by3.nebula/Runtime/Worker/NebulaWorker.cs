@@ -88,17 +88,6 @@ namespace Nebula
         private readonly Dictionary<ulong, uint> _crossingHold = new Dictionary<ulong, uint>();
         /// <summary>The entity the transfer being written is a crossing for (D15); its contents travel as ordinary followers.</summary>
         private NetworkIdentity _crossingEntity;
-        private Action<PhysicsFrame, List<Vector3>> _frameOriginPositions;
-
-        /// <summary>The frame-local positions of the entities this worker simulates directly in <paramref name="frame"/>.</summary>
-        private void FrameOriginPositions(PhysicsFrame frame, List<Vector3> into)
-        {
-            for (int i = 0; i < _authoritative.Count; i++)
-            {
-                var e = _authoritative[i];
-                if (e != null && e.Space == frame.Owner) into.Add(frame.SimulationToLocal(e.transform.position));
-            }
-        }
         /// <summary>
         /// AuthorityRpc sends this process discarded because the caller held neither an authoritative nor a ghost
         /// copy of the target (see <see cref="NebulaDiagnostics.RejectedAuthorityRpcSends"/>). Reported as
@@ -1449,7 +1438,7 @@ namespace Nebula
                 // below instead of throwing here on every tick.
                 if (e == null) { anyDestroyed = true; continue; }
                 if (e.HasAuthority) continue;
-                e.RemoteTick(renderTick);
+                using (PhysicsFrames.Enter(e)) e.RemoteTick(renderTick);
             }
             if (anyDestroyed) PurgeDestroyed();
             ProfGhosts.End();
@@ -1485,6 +1474,8 @@ namespace Nebula
                     // Two stopwatch reads per entity per tick, so what a container costs is measured rather than
                     // guessed from what is standing in it (docs/cost-telemetry.md, D5).
                     long simStart = Stopwatch.GetTimestamp();
+                    // The entity's cluster is current: its frame's Root, Scene and Origin answer for it (docs/frame-clusters.md D7).
+                    using var inCluster = PhysicsFrames.Enter(e);
                     for (int b = 0; b < behaviours.Length; b++)
                     {
                         // Per behaviour type, nested in 'simulate' (sim.<Type> on the profile line and in a Unity capture): what each kind of
@@ -1519,6 +1510,11 @@ namespace Nebula
                 RaiseTicked(tick, dt);
                 ProfTicked.End();
             }
+            // An entity a callback moved out of its cluster's claim goes to the cluster that owns where it now is, before
+            // the scenes step (docs/frame-clusters.md §8e).
+            PhysicsFrames.KeepInClaims(_authoritative);
+            // The same for an entity standing directly in a root container of a scope simulated in clusters (D24).
+            ScopeClusters.KeepInClaims(_authoritative);
             ProfSimulate.End();
             ProfFrameSim.Begin();
             // Proxies across portals are posed before the scenes step (docs/portals.md D26), so contacts get their velocity.
@@ -1532,8 +1528,11 @@ namespace Nebula
             PhysicsFrames.Simulate(dt);
             long tf3 = Stopwatch.GetTimestamp();
             PhysicsFrames.UpdateStates(tick, dt);
-            // Each frame's floating origin stays near what this worker simulates in it (docs/container-tree.md D19).
-            PhysicsFrames.AutoShift(_frameOriginPositions ??= FrameOriginPositions);
+            // Each frame's members are grouped into clusters of things near each other, and each cluster's floating origin
+            // stays near its members (docs/frame-clusters.md §3, docs/container-tree.md D19).
+            PhysicsFrames.ClusterPass();
+            // Each scope's root containers are grouped into clusters, each about its own origin (docs/frame-clusters.md D21).
+            ScopeClusters.Tick();
             long tf4 = Stopwatch.GetTimestamp();
             ProfFPortals.Add(tf1 - tf0);
             ProfFInstances.Add(tf2 - tf1);
@@ -1577,6 +1576,8 @@ namespace Nebula
             {
                 if (!e.HasAuthority) continue; // handed over as the contents of a carrier earlier in this pass
                 _passVisited++;
+                // Its position is read and resolved in the simulation space of its own cluster (docs/frame-clusters.md D7).
+                using var inCluster = PhysicsFrames.Enter(e);
                 // Its container is resolved on its update ticks only (NetworkIdentity.UpdateInterval). In between,
                 // and while it sleeps, it does not move: only the lease of the container it is in can have moved, and
                 // it follows the lease (a dormant entity is handed over too, and stays asleep).
@@ -2687,7 +2688,7 @@ namespace Nebula
                 pending = _scratch.ToArray();
             }
             _scratch.Reset();
-            e.WriteHandoverState(_scratch);
+            using (PhysicsFrames.Enter(e)) e.WriteHandoverState(_scratch);
             var handoverState = _scratch.ToArray();
             // Gateways that follow this entity by name or by session must not lose it when it changes worker: they
             // ride along in the transfer so the new owner announces to them, and they are redirected from here so
@@ -2804,7 +2805,7 @@ namespace Nebula
             if (msg.HandoverState != null && msg.HandoverState.Length > 0)
             {
                 _reader.Set(new ArraySegment<byte>(msg.HandoverState));
-                e.ReadHandoverState(_reader);
+                using (PhysicsFrames.Enter(e)) e.ReadHandoverState(_reader);
             }
             e.OwnerWorkerIndex = WorkerIndex;
             e.Interpolator?.Clear();
@@ -3960,7 +3961,7 @@ namespace Nebula
         {
             if (behaviourIndex >= e.Behaviours.Length) return;
             _reader.Set(new ArraySegment<byte>(args));
-            RpcRegistry.Invoke(e.Behaviours[behaviourIndex], methodHash, _reader, expected);
+            using (PhysicsFrames.Enter(e)) RpcRegistry.Invoke(e.Behaviours[behaviourIndex], methodHash, _reader, expected);
         }
 
         // ---------------------------------------------------------------------------------------- IRpcSink

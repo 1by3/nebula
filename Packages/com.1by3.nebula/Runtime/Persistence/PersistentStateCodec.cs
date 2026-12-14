@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine;
 
 namespace Nebula
 {
@@ -37,7 +38,18 @@ namespace Nebula
         /// Write <paramref name="identity"/>'s persistent state. Also clears the per-variable dirty flags: what is in
         /// the blob has been captured, whatever the store then does with the record.
         /// </summary>
-        public static void Write(NetworkWriter writer, NetworkIdentity identity)
+        public static void Write(NetworkWriter writer, NetworkIdentity identity) => Write(writer, identity, null);
+
+        /// <summary>
+        /// The entry Nebula itself writes for an entity resting directly in a carried box with a physics frame of its own:
+        /// its frame-local position in double and its frame-local rotation (<c>docs/frame-clusters.md</c> D34). The record's
+        /// <see cref="PersistedEntityRecord.LocalPosition"/> is a float, a centimetre's grain 200 km from a planet's centre;
+        /// this puts it back exactly. A build that does not know the entry skips it, as it skips any name it does not have.
+        /// </summary>
+        public const string FramePoseEntry = "nebula#frame-pose";
+
+        /// <summary><see cref="Write(NetworkWriter, NetworkIdentity)"/>, with <see cref="FramePoseEntry"/> when <paramref name="framePose"/> is given.</summary>
+        internal static void Write(NetworkWriter writer, NetworkIdentity identity, (Double3 Position, Quaternion Rotation)? framePose)
         {
             if (writer == null) throw new ArgumentNullException(nameof(writer));
             if (identity == null) throw new ArgumentNullException(nameof(identity));
@@ -77,7 +89,40 @@ namespace Nebula
                 count++;
             }
 
+            if (framePose.HasValue)
+            {
+                writer.WriteString(FramePoseEntry);
+                int at = writer.ReserveUShort();
+                int start = writer.Length;
+                writer.WriteDouble(framePose.Value.Position.X);
+                writer.WriteDouble(framePose.Value.Position.Y);
+                writer.WriteDouble(framePose.Value.Position.Z);
+                writer.WriteQuaternion(framePose.Value.Rotation);
+                writer.PatchUShort(at, (ushort)(writer.Length - start));
+                count++;
+            }
+
             writer.PatchUShort(countAt, count);
+        }
+
+        /// <summary>
+        /// The frame-local pose a record's blob carries in <see cref="FramePoseEntry"/>, if it carries one: where an entity
+        /// saved resting directly in a carried frame stands in that frame, in double, for a game placing a record it loaded
+        /// (its <see cref="PersistedEntityRecord.CarrierKey"/> names the carrier).
+        /// </summary>
+        /// <param name="state">The record's <see cref="PersistedEntityRecord.State"/>.</param>
+        /// <param name="position">The frame-local position.</param>
+        /// <param name="rotation">The frame-local rotation.</param>
+        /// <returns>Whether the blob carries the entry.</returns>
+        public static bool TryReadFramePose(byte[] state, out Double3 position, out Quaternion rotation)
+        {
+            position = default;
+            rotation = Quaternion.identity;
+            if (!TryReadEntry(state, FramePoseEntry, out var entry) || entry.Count < 40) return false;
+            var reader = new NetworkReader(entry);
+            position = new Double3(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble());
+            rotation = reader.ReadQuaternion();
+            return true;
         }
 
         /// <summary>Write <paramref name="identity"/>'s persistent state into a fresh array.</summary>
@@ -141,6 +186,7 @@ namespace Nebula
                     catch (Exception ex) { NebulaLog.Error($"ReadPersistentState on {behaviour.GetType().Name} of {identity.name} threw: {ex.Message}"); }
                     continue;
                 }
+                if (name == FramePoseEntry) continue; // Nebula's own: the restore reads it (TryReadFramePose)
                 NebulaLog.Debugf($"persisted state of {identity.name}: no '{name}' in this build; skipped");
             }
 

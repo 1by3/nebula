@@ -71,7 +71,8 @@ namespace Nebula
             _lastStateTick = state.Tick;
 
             // A frame's root never rotates in simulation space, so the body's pose and velocity read frame-local.
-            var r = frame.SimulationToLocal(body.worldCenterOfMass);
+            Vector3 r;
+            using (PhysicsFrames.Enter(frame.ClusterOf(body) ?? frame.Cluster)) r = frame.SimulationToLocalQuietFloat(body.worldCenterOfMass); // the body's own cluster
             var v = body.linearVelocity;
             var sample = -(state.LocalAcceleration + Vector3.Cross(alpha, r) + Vector3.Cross(omega, Vector3.Cross(omega, r)) + 2f * Vector3.Cross(omega, v));
             sample = Vector3.ClampMagnitude(sample * Scale, Mathf.Max(0f, MaxAcceleration));

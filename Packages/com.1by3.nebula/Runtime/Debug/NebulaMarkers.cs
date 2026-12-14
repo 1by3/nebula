@@ -39,6 +39,16 @@ namespace Nebula
         public static readonly ProfilerMarker ClientFrames = new ProfilerMarker("nebula.client.frames");
         /// <summary>The fixed step's prediction of the local pawn and what it drives.</summary>
         public static readonly ProfilerMarker ClientPredict = new ProfilerMarker("nebula.client.predict");
+        /// <summary>
+        /// A client's cameras starting to draw: the scene moved near the camera, the drawn scopes posed, and the game's
+        /// <c>SceneRenderOrigin.Shifted</c> and <c>Drawing</c> handlers (<c>docs/container-tree.md</c> D25). Nothing under
+        /// a physics frame moves (<c>docs/frame-clusters.md</c> D29).
+        /// </summary>
+        public static readonly ProfilerMarker DrawBegin = new ProfilerMarker("nebula.draw.begin");
+        /// <summary>A client's cameras done drawing: the game's <c>SceneRenderOrigin.Restoring</c> handlers, and everything <see cref="DrawBegin"/> moved put back.</summary>
+        public static readonly ProfilerMarker DrawEnd = new ProfilerMarker("nebula.draw.end");
+        /// <summary>The game's <c>SceneRenderOrigin.Shifted</c>, <c>Drawing</c> and <c>Restoring</c> handlers, inside <see cref="DrawBegin"/> and <see cref="DrawEnd"/>.</summary>
+        public static readonly ProfilerMarker DrawHandlers = new ProfilerMarker("nebula.draw.handlers");
         /// <summary>A prediction correction replayed: the ticks after the server's re-run from its state.</summary>
         public static readonly ProfilerMarker Replay = new ProfilerMarker("nebula.predict.replay");
         /// <summary>A runtime container being registered: moved into its scope's physics scene (a client; the scene made the first time).</summary>

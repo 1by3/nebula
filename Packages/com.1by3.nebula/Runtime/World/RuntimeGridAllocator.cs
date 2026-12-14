@@ -324,6 +324,16 @@ namespace Nebula.World
         }
 
         /// <summary>
+        /// The placement a root grid's chunk row is created with: the chunk's absolute centre, computed in double from
+        /// its coordinate (<see cref="RuntimeGrid.PlacementOf"/>). Never its box in simulation space taken back to
+        /// absolute: in a scope simulated in clusters that box stands about its own cluster's origin, and converting it
+        /// back by position picks whichever cluster's claim lies nearest it, which can be another one, so the row (and
+        /// every client that registers the chunk from it) was whole cells off (NEB-524).
+        /// </summary>
+        internal static ContainerPlacement RowPlacement(RuntimeGrid grid, Vector3Int coord) =>
+            grid.PlacementOf(coord);
+
+        /// <summary>
         /// Ask for one wanted chunk. A pin only keeps the row in existence: every worker that knows a scope pins its
         /// anchor, and if each re-stamped it the scope's idle clock would never run (docs/scope-lifecycle.md D4).
         /// Anything else is requested, which touches existing foreign leases too: their owner must not retire our
@@ -333,18 +343,12 @@ namespace Nebula.World
         {
             if (!grid.IsHosted)
             {
-                if (!string.IsNullOrEmpty(AffinityGroup))
-                {
-                    // The same root placement the overloads below make, carrying the group (docs/cohesion-hints.md).
-                    var instance = InstanceOf(id, coord);
-                    var root = NebulaWorker.RootPlacement(grid.BoundsOf(coord), instance);
-                    root.AffinityGroup = AffinityGroup;
-                    if (pinned) worker.EnsureRuntimeContainer(id, root, instance);
-                    else worker.RequestRuntimeContainer(id, root, instance);
-                    return;
-                }
-                if (pinned) worker.EnsureRuntimeContainer(id, grid.BoundsOf(coord), InstanceOf(id, coord));
-                else worker.RequestRuntimeContainer(id, grid.BoundsOf(coord), InstanceOf(id, coord));
+                var instance = InstanceOf(id, coord);
+                var root = RowPlacement(grid, coord);
+                // The group rides on the row (docs/cohesion-hints.md).
+                if (!string.IsNullOrEmpty(AffinityGroup)) root.AffinityGroup = AffinityGroup;
+                if (pinned) worker.EnsureRuntimeContainer(id, root, instance);
+                else worker.RequestRuntimeContainer(id, root, instance);
                 return;
             }
             // A row left under a host that is no longer here (a carrier that came back with another id after a
@@ -376,7 +380,12 @@ namespace Nebula.World
             {
                 if (!grid.TryHostPosition(entity, out position)) return;
             }
-            else if (LeadSeconds > 0f) position = entity.ToScope(entity.transform.position) - grid.Frame.OriginOffset;
+            // Absolute, about the origin of the cluster the pawn stands in when its scope is simulated in clusters (D26).
+            // In a frame, about the cluster of the frame's carrier, not the claim the point falls in (NEB-520).
+            else if (LeadSeconds > 0f)
+                position = (ScopeClusters.TryAbsoluteOf(entity, entity.ScopePositionPrecise, out var absolute)
+                    ? absolute
+                    : ContainerRegistry.ToAbsolutePrecise(entity.ToScope(entity.transform.position), grid.InstanceId)).ToVector3();
             else { AddRing(grid.CoordOf(entity)); return; }
 
             var ahead = position;

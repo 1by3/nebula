@@ -134,6 +134,24 @@ Their chunk seeds differ too, so the same coordinate generates different content
 
 <Callout>Entities do not cross a scope boundary by proximity, however close two worlds are in metres. Moving a player from one world to another is the same prepared transfer as entering any other scope.</Callout>
 
+## Keep precision across a huge scope
+
+A scope can be as large as a star system. A float is 64 m apart a billion metres from Unity's origin, so one origin for the whole scope can't hold two ships that far apart to the millimetre. On a worker, Nebula groups a scope's chunks (or an instance's parts) that are near each other and simulates each group about an origin of its own, in the scope's one physics scene. Two ships 10^9 m apart each step to the millimetre. A scope whose chunks are all near each other has one group and works exactly as before.
+
+Groups are formed at the scope's reach, 4,096 m by default. Set it per scope:
+
+```csharp
+ScopeClusters.SetReach(grid.InstanceId, 8192f);   // ships that interact further apart
+```
+
+Clients, the wire, lease rows and saved state don't change: all of them carry absolute or container-local positions, and the groups are the worker's own business. Your code changes in three places:
+
+- **Read the scope's origin only inside an entity's callback.** `ScopeFrame.Cell`, `OriginOffset` and `OriginOffsetPrecise` answer for the group of the entity whose callback is running, or of the entity you name with `using (PhysicsFrames.Near(entity))`. Anywhere else they answer for the scope's largest group, with a warning once per call site; the analyzer's NEB0007 reports such a read when it compiles.
+- **Outside a callback, convert by position.** `ContainerRegistry.ToFrame(absolute, instanceId)` turns an absolute point into simulation space, and `ContainerRegistry.ToAbsolutePrecise(position, instanceId)` turns it back. Each answers through the group that owns the point. For a distance or a direction between two things that may be far apart, use `PhysicsFrames.Distance` and `PhysicsFrames.Offset`.
+- **Expect large moves.** When a group's origin moves, its entities get `OnOriginShifted` with the delta and `ScopeClusters.Reposed` is raised. `ScopeFrame.Shifted` is raised for the largest group's origin only.
+
+<Callout>Use the Automatic Box Pruning broadphase (Project Settings > Physics). Groups share one physics scene, so under Sweep and Prune the first physics step after a group moves costs time for every collider it passed: 170 ms for 5,000 colliders, against half a millisecond. Nebula warns once in the Editor.</Callout>
+
 ## Send a player into a scope
 
 ### At join
@@ -377,7 +395,7 @@ This drops the scope row, releases the claim on the key and removes the lease ro
 ## Limits
 
 - A `ScopeKind.Parts` definition lists its parts up front. A world whose chunks are decided at runtime is a `ScopeKind.Grid` scope instead, which lists only its anchor.
-- Each scope has its own origin frame and physics scene, but *within* one scope there is still a single frame per worker: two players thousands of kilometres apart in the same world share an origin, and the far one loses float precision. Spread that world over more workers rather than expecting more frames.
+- Each scope has its own origin frame and physics scene. *Within* one scope, a worker simulates groups of things far apart about origins of their own ([below](#keep-precision-across-a-huge-scope)), so how far apart one worker's players are doesn't cost precision. Those groups still share the scope's one physics scene.
 - An **instance** scope (a room, a dungeon — a `ScopeKind.Parts` scope) has an origin frame of its own too, not the public world's. It is pinned near its first container in each process that holds it and never moves, so a dungeon built 100,000 km from the public origin is still simulated near Unity's origin; a whole world (`ScopeKind.Grid`) takes a frame that follows its players. A client that will enter an instance from the scope it stands in shares that scope's frame while it draws both, so the room appears exactly behind its door.
 - `IsScopeReady` says a worker holds the leases, not that content is loaded. Whether a restore has finished is the scope's state: it is `active` only once every part has reported in.
 - Capacity is measured per container from what a worker reports, so it lags real load by one telemetry interval (about a second), and a container no worker has reported is never at capacity.

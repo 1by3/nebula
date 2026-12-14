@@ -589,6 +589,14 @@ public event Action ReconnectGaveUp;
 
 The client stopped reconnecting after [`NebulaConfig.ReconnectGiveUpSeconds`](/docs/reference/core/nebula-config#reconnectgiveupseconds): [`WantsConnection`](#wantsconnection) is false, [`ConnectionState`](#connectionstate) is `State.Disconnected`, and [`Disconnected`](#disconnected) has been raised with [`DisconnectInfo.WillRetry`](/docs/reference/client/disconnect-info#willretry) false and the reason of the last failure. Call [`Connect`](#connect) to try again.
 
+### StateApplied [#stateapplied]
+
+```csharp
+public event Action StateApplied;
+```
+
+Raised once a frame while connected, after the state received this frame has been applied (messages polled, corrections replayed, remote entities interpolated, the local scope followed) and before Nebula poses anything for drawing (physics frames, [`ClientScene`](/docs/reference/containers/client-scene), the scope-anchored roots). This is where a game that owns a scope's origin moves it (`Nebula.World.RuntimeGrid.ShiftOrigin`, or `Nebula.World.RuntimeGrid.KeepOriginNear`): read where things are, in the scope's own space or absolute, decide, shift; Nebula then poses everything once against the final origin, so a far placement (a ship dropping out of a warp) is never drawn about the old origin for a frame. Moving an origin from an earlier `Update` reads the positions the last frame left, before this frame's state. Only shift origins and read state here: do not spawn, despawn, send or change ownership. Handlers that throw are logged and the frame goes on.
+
 ### LocalPlayerLost [#localplayerlost]
 
 ```csharp

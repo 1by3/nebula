@@ -60,6 +60,7 @@ When code relates something inside a frame to something outside it, convert the 
 | `identity.FromScope(worldPosition)` | A world position, such as a door on the hull, in the entity's coordinates. |
 | `identity.ToScope(position)` | A position in the entity's coordinates as a world position. |
 | `identity.PlaceInScope(position, rotation)` | Moves the entity to a world pose. It leaves its current frame first, and enters the frame at the target when the target is inside one, such as another ship's interior. Use it for respawns and teleports. |
+| `identity.PlaceAtAbsolute(absolute, rotation)` | Moves the entity to an absolute point of its scope, in double, into the container that holds the point. It sets the container before writing the pose, so it lands exactly where asked even when the point is far from where the entity stood, such as a warp drop-out. It returns `false` and moves nothing when no container holds the point yet. |
 | `identity.PlaceInFrame(frame, localPosition, localRotation)` | Moves the entity to a pose in a frame's own coordinates, into the deepest container of that frame that holds the point. Use it when the target belongs to a frame, such as a landing pad on a planet or a seat in a ship. |
 | `PhysicsFrames.Convert(position, fromSpace, toSpace)` | Converts between any two spaces. `null` is the world. |
 | `PhysicsFrames.ConvertLocal(localPosition, fromSpace, toSpace)` | Converts a `Double3` between two frames' own coordinates in double precision. `null` is the world. |
@@ -288,13 +289,17 @@ If you replace the interest policy, give a focus at the player the space the pla
 
 A frame's coordinates can be large. Each worker keeps a floating origin per frame near the entities it simulates in it: when their average position is farther than `PhysicsFrames.OriginShiftThreshold` (2,048 m) from the frame's origin, the worker moves the origin to them, in steps of `PhysicsFrames.OriginShiftStep` (1,024 m). Container-local coordinates, and so everything on the wire and every region key, do not change. Subscribe to `PhysicsFrame.Shifted` to move positions your game caches in simulation space.
 
+When a worker simulates things far apart on one planet, one origin can't be near all of them. The worker then splits the frame into clusters, each with its own origin. See [Simulate a large frame in clusters](#simulate-a-large-frame-in-clusters).
+
 ### Draw a turning planet without shaking
 
-A client draws everything in a frame through the frame's pose. When a planet turns, ground 200 km from its centre would be rounded differently every frame, and it would shake by centimeters against the camera. To prevent this, Nebula draws a frame about a point near the camera, called the render origin, once the camera is more than `PhysicsFrames.RenderOriginThreshold` (256 m) from the frame's own origin. The ground near the camera then holds still to within a fraction of a millimeter. A ship's frame, whose contents stay near its origin, is drawn as before.
+A client draws everything in a frame through the frame's pose. When a planet turns, ground 200 km from its centre would be rounded differently every frame, and it would shake by centimeters against the camera. To prevent this, a client holds each frame about a floating origin near the camera, as a worker does near what it simulates: the objects directly under the frame's root are placed relative to that origin, and only the frame's top-level object carries the planet's turn. Once the camera is more than `PhysicsFrames.OriginShiftThreshold` (2,048 m) from the origin, Nebula moves the origin to it, in steps of `PhysicsFrames.OriginShiftStep` (1,024 m), and places the frame's objects again once. The ground near the camera holds still to within a fraction of a millimeter, and nothing in the frame moves while cameras draw. A ship's frame, whose contents stay near its origin, keeps its own.
 
-The render origin follows the client's content anchor: the local player's pawn, or the transform you passed to `NebulaClient.SetContentAnchor`. If your camera can be far from that anchor, set `PhysicsFrames.RenderAnchor` to the camera's transform.
+The origin follows the client's content anchor: the local player's pawn, or the transform you passed to `NebulaClient.SetContentAnchor`. If your camera can be far from that anchor, set `PhysicsFrames.RenderAnchor` to the camera's transform. When the origin moves, `PhysicsFrame.Shifted` is raised on the client too: move any position you cache relative to the frame's root by the delta. `NetworkBehaviour.OnOriginShifted` stays a worker's callback. Positions in the frame's own coordinates, which is what `LocalPosition`, `FramePosition` and `LocalOf` return, don't move.
 
-Under a render origin, the frame root's `position` is no longer exact. To place something at a frame-local point for drawing, use the frame's render pose instead:
+So on a client, as on a worker, put something directly in a frame with `frame.Attach(transform, localPoint)` and read where it is with `frame.LocalOf(transform)`. A `localPosition` written with frame-local numbers directly under the root is right only while the origin is zero. Anything deeper (under a chunk, inside a ship) is unaffected.
+
+The frame root's `position` is where the frame's origin is drawn, not the planet's centre. To place something at a frame-local point for drawing, use the frame's render pose instead:
 
 ```csharp
 var frame = planet.Carried.Frame;
@@ -305,8 +310,6 @@ Quaternion tilt = frame.RenderRotation;                 // and how it is turned
 ```
 
 `localPoint` and `drawnPoint` stand for positions in your game. `LocalToRenderPrecise` and `RenderToLocalPrecise` take and return `Double3` values.
-
-While cameras draw, Nebula also moves the render origin from the frame's root onto the root's direct children, so a ship or vehicle moving inside a chunk far from the planet's center holds still too. It puts every object back exactly when drawing ends, so your scripts never see the change. If your game draws outside Unity's camera callbacks, set `PhysicsFrames.ShiftChildrenWhileDrawing = false`.
 
 Unity stores every object's position in scene coordinates, and a float is about 2 mm apart 20 km from the scene's origin, where a scope with large origin cells can leave the camera. So while cameras draw, Nebula also moves the whole scene near the camera (`SceneRenderOrigin`): once the camera is more than 1,024 m from the scene's origin, it moves every root object of the loaded scenes, each frame and the cameras by the camera's position rounded to 64 m, and puts them back when drawing ends.
 
@@ -320,7 +323,7 @@ Unity stores every object's position in scene coordinates, and a float is about 
   `cameraTransform` and `eyePosition` (a `Double3`) stand for your camera and its position. Nebula puts the camera back after drawing.
 - Nebula can't move what a transform doesn't carry: world-space particles, trails and lines, statically batched meshes, light probes, and meshes you draw with your own matrices. Offset them in `Shifted` and `Restoring`, or turn the scene shift off with `SceneRenderOrigin.Enabled = false`.
 - Particles in a custom simulation space don't follow the shift either: Unity places them from that space's pose when it simulates them, not when it draws them. If a particle system should follow, simulate it in local space under the transform instead.
-- To queue draws you issue with your own world matrices (instanced meshes), use `SceneRenderOrigin.Drawing`. Nebula raises it every time cameras start drawing, after it has moved both the scene and the frames' children, so every transform reads where it's drawn. The offset is zero when the scene isn't moved:
+- To queue draws you issue with your own world matrices (instanced meshes), use `SceneRenderOrigin.Drawing`. Nebula raises it every time cameras start drawing, once the scene is moved, so every transform reads where it's drawn. The offset is zero when the scene isn't moved:
 
   ```csharp
   SceneRenderOrigin.Drawing += offset => QueueInstancedDraws(offset);
@@ -328,8 +331,21 @@ Unity stores every object's position in scene coordinates, and a float is about 
 
   `QueueInstancedDraws` stands for your own code: a scene position `p` is drawn at `p - offset`.
 - To move objects in a scene Nebula doesn't enumerate, call `SceneRenderOrigin.AddRoot`.
+- Keep your `Shifted`, `Drawing` and `Restoring` handlers cheap: they run every frame. Moving thousands of world-space particles there and back with `GetParticles` and `SetParticles` costs milliseconds a frame. A particle system that simulates in local space under a moved transform follows the shift for free. The `nebula.draw.handlers` profiler marker shows what your handlers cost.
+- Moving the scene and putting it back marks every moved transform as changed, so Unity recomputes the bounds of the renderers under them and, at the next `Physics.SyncTransforms`, the poses of their colliders, even though nothing ends up anywhere new. The `nebula.draw.begin` and `nebula.draw.end` markers show the move itself.
 
-To turn render origins off for one frame, set `frame.UseRenderOrigin = false`. To turn them off everywhere, set `PhysicsFrames.RenderOriginThreshold = float.PositiveInfinity`. Prediction is not affected either way: a predicted pawn always simulates at the frame's exact simulation pose.
+To keep one frame's origin at its own centre on the client, set `frame.UseRenderOrigin = false`: what stands far from the centre is then drawn and predicted with a float's spacing at that distance. `PhysicsFrames.ShiftChildrenWhileDrawing`, `RenderOriginThreshold` and `RenderOriginStep` are obsolete and do nothing. A predicted pawn always simulates in the same layout as on its worker, about the client's origin.
+
+### Hold the player's frame still and turn the sky
+
+Turning a planet's frame for drawing still changes the world pose of everything in it, every frame, and Unity pays to sync and cull all of it again. So a client holds one frame still instead: the frame with the most content around the camera (the planet the player walks on, or the ship the player stands in) stays at its simulation pose, and the scene is that frame's own space. Nothing in it is written to draw it, predict in it or turn it. Nebula poses the rest of the world about it once a frame: every other frame, the replicas and chunks standing in the scope's own space, and every object with a `ScopeAnchored` component. As the planet turns under the player, the sun and the sky turn instead.
+
+- Add `ScopeAnchored` to your sun light, sky dome and far planets, and author them in the scope's space as before. Nebula poses them about the held frame and moves them with a scope shift, so don't move them yourself in `OnOriginShifted`. Move one with `SetScopePose(position, rotation)`; a direct transform write is taken as a pose in the scene.
+- Nebula turns `RenderSettings.ambientProbe` with the scope, so set the probe as lit in the scope's space. Turn this off with `ClientScene.RotateAmbientProbe = false`. To render a reflection probe again after the sky has turned, set `ClientScene.ReflectionRefreshDegrees` and handle `ClientScene.ReflectionRefreshDue`.
+- Positions read from transforms are in the scene, and every Nebula conversion (`ContainerRegistry.ToFrame`, `ToAbsolutePrecise`, `PhysicsFrames.Offset`, `LocalToRenderPrecise`) answers in the scene. A position your game keeps in the scope's space converts with `ClientScene.SceneToScope` and `ClientScene.ScopeToScene`. `ContainerRegistry.Find` and `Resolve`, and the `Bounds` forms of `ToFrame` and `ToAbsolute`, take and return scope-space values.
+- A drawn top-level object that nothing poses keeps its transform, which now stands about the held frame. Nebula warns about each one once, by name. Mark it `ScopeAnchored`, or put it in a frame. If your code already places it in the scene each frame through Nebula's conversions (far ground placed with `ContainerRegistry.ToFrame`, pooled effects emitted at entities' positions), add a `PosedInScene` component or call `ClientScene.MarkPosedInScene(root)` instead: Nebula leaves it alone and stops warning.
+
+The client falls back to posing each frame where it stands when no frame can be held: with no render anchor, with the anchor in open space, while it predicts something in the scope's own space (a ship it pilots), while it draws portals, for a scaled carrier, or while the anchor moves through the frame faster than 512 m/s. `ClientScene.Reason` says which, and `ClientScene.HeldPoses` and `FoldedPoses` count each path. The held frame's origin follows the camera by `ClientScene.OriginShiftThreshold` (1,024 m) and `OriginShiftStep` (512 m).
 
 ## Stream a planet's ground around players
 
@@ -380,6 +396,186 @@ ship.Identity.SetChunkInterest("planet/terra", wanted: true);
 A [portal](/docs/guides/instancing) can stand on a planet that is a carrier, such as a door into a cave or a building built as an instance. The planet's side of the portal simulates in the planet's frame, so everything Nebula builds for that side stands in the frame's physics scene, in the frame's coordinates, wherever the planet is in its scope and however it turns: the thin collider over the opening, the copy of the other side's static geometry in the doorway, and the kinematic proxies of the bodies that straddle the face. A crate resting across such a door sleeps, and a pawn on the planet predicts against the same pieces on a client.
 
 Only one level of frame is supported for each side of a portal. A body in a frame nested inside the planet's, such as a ship parked at the door, is mirrored, but the ship's interior is not part of the doorway's geometry. See [Collide across a portal](/docs/guides/instancing#collide-across-a-portal) for what a game has to do.
+
+## Simulate a large frame in clusters
+
+A worker can simulate groups of things far apart in one frame, such as two outposts on opposite sides of a planet. Physics in Unity is in floats, so one origin for the whole frame would leave the far group simulated to centimeters, and its bodies would never sleep. Instead, the worker gives each group a **cluster**: its own floating origin near what it simulates, and by default a physics scene of its own. Clients are not affected. A client keeps one cluster per frame.
+
+### When a frame gets more than one cluster
+
+The worker groups the frame's direct children (its chunks, its entities, and anything you put in with `Attach`) by distance, on a grid of `PhysicsFrame.ClusterReach` (2,048 m by default). Things whose grid cells touch share a cluster. Every `PhysicsFrames.ClusterPassTicks` (8) ticks, the worker merges clusters that have come together and splits one whose parts have moved two empty cells apart. A frame whose content stays within a few kilometers keeps one cluster and behaves exactly as described in the rest of this page.
+
+Set `ClusterReach` to the longest distance at which two things in your game interact physically: the longest ray you cast, the longest lag-compensated shot, the widest vehicle. Two things closer than the reach are always in the same cluster, so they collide and see each other in raycasts. A larger reach makes larger clusters, which are simulated less precisely at their edges.
+
+Each cluster has its own region of simulation space, called its claim: a box around its cells, padded by half the reach on each side, placed as near Unity's origin as there is room. Claims never overlap. So two things in different clusters are always at least `ClusterReach` apart by their `transform.position`, and a distance test between them correctly reads "not near". The price is precision: a cluster is as precise as the place its claim sits.
+
+| One-cell clusters | Reach 2,048 m | Reach 3,072 m |
+| --- | --- | --- |
+| 27 | 10.6 km from Unity's origin, 1 mm | 16.0 km, 1 mm |
+| 80 | 13.4 km, 1 mm | 20.1 km, 2 mm |
+| 216 | 18.7 km, 2 mm | 28.0 km, 2 mm |
+
+The distance is the farthest corner of the farthest claim; the millimeters are the float spacing there. For comparison, one origin for a planet 400 km across gives 8 to 16 mm at its surface.
+
+When a cluster grows into another's claim, the cluster with fewer colliders moves to a new claim. For its members that is an origin shift: `OnOriginShifted` is called with the delta, which can be tens of kilometers, sleeping bodies stay asleep, and velocities are kept.
+
+### Choose where clusters simulate
+
+By default each cluster has a physics scene of its own. A frame can instead keep all its clusters in its one scene, each in its own claim:
+
+```csharp
+PhysicsFrames.DefaultClusterScenes = ClusterScenes.Shared;   // for frames created from now on
+PhysicsFrames.Created += frame => frame.ClusterScenes = ClusterScenes.Shared;   // or per frame
+```
+
+Set it before a frame has a second cluster. After that, a change is ignored with a warning. A frame with one cluster is the same in both modes.
+
+| | `ClusterScenes.Separate` (default) | `ClusterScenes.Shared` |
+| --- | --- | --- |
+| What keeps clusters apart | Their scenes | Distance: their claims |
+| Physics step | One `Simulate` per cluster | One `Simulate` per frame |
+| A body that changes cluster | Moves to another scene | Is re-parented and re-posed in the same scene |
+| `OnPhysicsSceneChanged` | Called | Never called |
+| `OnCollisionEnter`, `OnTriggerEnter` after a change | Called again; `IsReentry` is true | Not called again; `IsReentry` stays false |
+| `frame.Scene`, `frame.PhysicsScene`, `PhysicsSceneAt` | The cluster's scene | The frame's one scene, from anywhere, with no warning |
+
+With 198 clusters that each hold a mesh ground, five sleeping boxes and one awake body, a worker's physics step took 16.5 ms with a scene each and 0.24 ms with one shared scene, in the Editor.
+
+In a shared scene, a query sees every cluster's colliders. A query that starts inside a cluster's cells and reaches less than `ClusterReach` can't touch another cluster's colliders, unless a collider sticks out more than that past its own member's cells. Bound every cast by its own length. To bound a cast you can't otherwise bound, clamp it to the cluster's claim:
+
+```csharp
+float reach = Mathf.Min(range, frame.ClaimExit(origin, direction));
+frame.PhysicsSceneAt(origin).Raycast(origin, direction, out var hit, reach);
+// or: frame.Raycast(origin, direction, out var hit, range);
+```
+
+`ClaimExit` returns the distance to the edge of the claim that holds `origin` (or of the current cluster's claim inside a callback), `float.PositiveInfinity` for a frame with one cluster, and allocates nothing. `frame.Raycast` and `frame.SphereCast` clamp for you. The analyzer's NEB0006 reports a cast with no maximum distance.
+
+Set **Project Settings > Physics > Broadphase Type** to **Automatic Box Pruning** before you use shared scenes. With Sweep and Prune, Unity's default, the first physics step after a cluster changes takes time for every collider the moved ones passed. Merging 50 chunks with 5,550 colliders into a cluster of 6,000 took 321 ms in that step with Sweep and Prune, and 1.3 ms with Automatic Box Pruning. In the Editor, Nebula warns once when a frame's clusters share a scene under Sweep and Prune.
+
+### Inside an entity's callback
+
+The worker sets `PhysicsFrames.Current` to the entity's cluster around every callback it makes for an entity: `NetworkTick`, `RemoteTick`, RPC handlers, `OnOriginShifted`, spawn and despawn, and the crossing policy. Inside a callback, `frame.Root`, `frame.Scene`, `frame.PhysicsScene`, `frame.Origin` and every conversion answer for that cluster. Code that works on its own entity and things near it needs no change.
+
+A position in simulation space means something only together with the cluster it was read in. `transform.position` of something in another cluster is in that cluster's space.
+
+Things in different clusters are always at least `ClusterReach` apart by their raw positions. So a "near" test on raw positions gives the right answer for any radius under `ClusterReach`: `(a.position - b.position).sqrMagnitude < r * r` is true only for two things in the same cluster that really are within `r`, and false for two things in different clusters, which are not near. You need `Offset` and `Distance` (below) only for the direction to something in another cluster, or the exact distance to it.
+
+You can teleport your own entity by writing its `transform.position` inside its callback, even to a place in another cluster's region or near no cluster. After the callbacks and before the physics step, the worker checks each authoritative entity against its cluster's claim. One that has left it is moved to the cluster that owns where it now is, as `PlaceInFrame` would: it keeps its frame position, its history and its velocity, and it is in that cluster's scene for the physics step. An entity still within half the reach of its own cluster stays where it is, so ordinary movement and fast movers are not affected. `PlaceInFrame` is still the clearest way to say "move it there".
+
+### Outside a callback
+
+A manager on the worker's tick, a spawner or a tool has no current cluster. There, the frame answers by position where the call has one:
+
+| Call | Goes through |
+| --- | --- |
+| `frame.SimulationToLocalPrecise(position)`, `frame.SimulationToLocal(position)` | The cluster whose claim holds `position`. |
+| `frame.PhysicsSceneAt(position)` | The same cluster's physics scene. Cast rays and overlap tests from `position` there. |
+| `frame.ClusterAtSimulation(position)` | The same cluster. |
+| `frame.LocalToSimulation(frameLocal)` | The cluster with a cell within half the reach of the point. For a point near no cluster, the worker reserves a place: whatever you put at the returned position stands at the point. A reservation is a claim only, with no scene, until something arrives in it. A reservation nothing uses is released after 4 passes, and a frame keeps at most `PhysicsFrames.ReservationCap` (64) of them, dropping the least recently used. |
+| `frame.TryLocalToSimulation(frameLocal, out position)` | The same, but it never reserves. It returns `false` for a point near no cluster (and no current cluster), with `position` read through the frame's primary cluster. |
+| `PhysicsFrames.Convert`, `ToScope`, `FromScope`, `ConvertVelocity` | The same rules, in each frame on the way. |
+
+Use `TryLocalToSimulation` to ask about many points that may be far from everything, such as checking spawn candidates or a path, when you will only act on the ones near something. Use `LocalToSimulation` when you will put something at the point.
+
+So a manager that reads a member's `transform.position`, converts it, or casts a ray from it, is right without naming a cluster:
+
+```csharp
+// On the worker, outside any callback. crate is any entity on the planet.
+var frame = planet.Carried.Frame;
+var p = crate.transform.position;
+Double3 local = frame.SimulationToLocalPrecise(p);
+if (frame.PhysicsSceneAt(p).Raycast(p, Vector3.down, out var hit, 5f)) { /* the ground under the crate */ }
+```
+
+`planet` stands for the planet's `NetworkIdentity`, which carries the framed `Container`.
+
+`Root`, `Scene`, `PhysicsScene` and `Origin` carry no position. Outside a callback in a frame with several clusters they answer for the frame's primary cluster, the one with the most authoritative entities, which may not be where your code works. In the Editor and development builds, Nebula then logs a warning once per call site that names the fix. Release builds and frames with one cluster pay nothing for the check.
+
+### Work near an entity
+
+To make code outside a callback behave as if it ran inside one, open a scope with `PhysicsFrames.Near`:
+
+```csharp
+using (PhysicsFrames.Near(crate))
+{
+    var scene = frame.PhysicsScene;                 // the scene crate is in
+    var here = frame.LocalToSimulation(target);     // in crate's cluster's space
+}
+```
+
+`target` stands for a frame-local `Double3` in your game.
+
+- `Near(component)` takes an entity or any component of something in a frame. For something in no frame, the scope does nothing.
+- `Near(frame, frameLocal)` takes a point in the frame's own coordinates and names the cluster that owns it, by the same rule as `LocalToSimulation`. For a point near no cluster it reserves a place, so you can spawn there inside the scope.
+- Scopes nest. Disposing one puts back the cluster that was current before it, and a second `Dispose` does nothing. A scope allocates nothing.
+- `using var near = PhysicsFrames.Near(crate);` works too.
+- On a client the scope does nothing: a client keeps one cluster per frame.
+
+### Measure between two things
+
+To compare positions of two things that may be in different clusters, don't subtract their `transform.position`s. Use:
+
+| Call | Result |
+| --- | --- |
+| `PhysicsFrames.Offset(from, to)` | The vector from `from` to `to`, taken in double from their frame positions and returned in `from`'s simulation space. `from.transform.position + Offset(from, to)` is where `to` is from `from`'s point of view. |
+| `PhysicsFrames.Distance(a, b)` | The distance in meters, as a `double`. |
+| `Offset(from, frame, frameLocal)`, `Distance(a, frame, frameLocal)` | The same to a point given in a frame's own coordinates. |
+
+Both are right at any separation, across clusters, and across frames of one scope (a crew member in a ship and something on the planet's ground). Within one cluster, `Offset` equals the difference of the two positions. Neither allocates.
+
+```csharp
+if (PhysicsFrames.Distance(guard, player) < hearingRange)
+    guardLook = PhysicsFrames.Offset(guard, player).normalized;
+```
+
+`guard`, `player`, `hearingRange` and `guardLook` stand for your own NPC, player, constant and field.
+
+### What your game changes for a large frame
+
+In either mode:
+
+- **Put content in with `Attach`.** Use `frame.Attach(transform, frameLocal)` or parent under `container.ContentRootAt(frameLocal)`, not under `frame.Root` with a position written afterwards. A frame has one root per cluster, and `Attach` picks the right one.
+- **Expect large origin shifts.** `OnOriginShifted` and `PhysicsFrame.Shifted` can report a delta of tens of kilometers when a cluster moves to a new claim. Move cached simulation-space positions by it, as for any shift.
+- **Don't compute with `frame.Origin`.** With several clusters it is one cluster's origin, not where the frame's content is. Use `LocalToSimulation` and `SimulationToLocalPrecise`.
+- **Keep member containers small.** Everything in a member container is one cluster. A container wider than about 4 × `ClusterReach` placed directly in the frame joins everything in it and beside it into one cluster, simulated about one origin. Put a planet's ground in as chunks or containers no wider than a few reaches, such as a [hosted chunk grid](#stream-a-planets-ground-around-players). `PhysicsFrames.LargestClusterExtent` reports the largest cluster, and the worker warns past `ClusterExtentWarning` (16 km).
+- **Outside callbacks, give a position or name a cluster.** Use the position-based calls above, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. To move a member that stays in another cluster, do it in the member's own callback, or with `Attach` or `PlaceInFrame`. An entity written far away in its own callback moves to the right cluster before the physics step.
+
+With a scene for each cluster (`ClusterScenes.Separate`):
+
+- **Don't keep a `PhysicsScene`.** A body's scene changes when it moves to another cluster. Read `Identity.PhysicsScene` when you need it, or refresh a stored one in `NetworkBehaviour.OnPhysicsSceneChanged`.
+- **Ignore repeated contacts while `PhysicsFrames.IsReentry` is true.** Unity raises `OnCollisionEnter` and `OnTriggerEnter` again on the first step after a body moves to another physics scene, for everything it was already touching. A damage zone or a pickup should ignore those calls.
+
+With one shared scene (`ClusterScenes.Shared`):
+
+- **Bound every query.** A cast with no maximum distance, or with `Mathf.Infinity`, can reach another cluster. Pass the query's own length, or clamp it with `frame.ClaimExit(origin, direction)`. An overlap test that reaches less than `ClusterReach` from where it starts is safe.
+- **Keep colliders inside their member.** The guarantee counts from a member's cells: a collider that sticks out far past its chunk's box, or a member container too large to claim more than its centre cell, brings another cluster nearer by that much.
+- **Use Automatic Box Pruning** as the project's broadphase, as above.
+- A stored `PhysicsScene` stays right, and contacts are not raised again when a body changes cluster.
+
+### The analyzer
+
+Nebula ships a Roslyn analyzer, `Runtime/Analyzers/Nebula.Analyzers.dll`. Unity applies it to every assembly that references `Nebula.Runtime`; it skips assemblies whose names start with `Nebula`. It reports code that is right for one cluster and wrong for several:
+
+| Rule | Reports | Write instead |
+| --- | --- | --- |
+| NEB0001 | A field or auto-property of type `PhysicsScene`, or a collection of them, in a type that doesn't override `OnPhysicsSceneChanged`. | Read `Identity.PhysicsScene` or `frame.PhysicsSceneAt(position)` when you need it, or refresh the field in `OnPhysicsSceneChanged`. |
+| NEB0002 | Content parented under `frame.Root` (`SetParent`, `parent =`, `Instantiate`). | `frame.Attach(transform, frameLocal)` or `container.ContentRootAt(frameLocal)`. |
+| NEB0003 | `+` or `-` with `frame.Origin`. | `frame.LocalToSimulation(frameLocal)` and `frame.SimulationToLocalPrecise(position)`. |
+| NEB0004 | A read of `frame.Root`, `Scene`, `PhysicsScene` or `Origin` outside a `NetworkBehaviour` and outside a `using (PhysicsFrames.Near(...))` block or `using var` declaration. | `frame.PhysicsSceneAt(position)`, `frame.ClusterOf(component)`, or `PhysicsFrames.Near`. |
+| NEB0005 | Off by default. The `position`s of two different transforms or rigidbodies subtracted or passed to `Vector3.Distance`. | `PhysicsFrames.Offset` and `PhysicsFrames.Distance`. |
+| NEB0006 | A `Raycast`, `SphereCast`, `CapsuleCast` or `BoxCast` of `PhysicsScene` or `Physics` (and their `All` and `NonAlloc` forms) with no maximum distance, or with `Mathf.Infinity`, `float.PositiveInfinity` or `float.MaxValue`. | The cast's own length, or `Mathf.Min(length, frame.ClaimExit(origin, direction))`. |
+| NEB0007 | A read of `ScopeFrame.Cell` or `OriginOffset`, or a call of `OriginOffsetPrecise`, outside a `NetworkBehaviour` and outside `PhysicsFrames.Near`. A scope's space can be simulated in groups too ([Scopes](/docs/guides/scopes#keep-precision-across-a-huge-scope)). | `ContainerRegistry.ToFrame(absolute, instanceId)` and `ContainerRegistry.ToAbsolutePrecise(position, instanceId)`, or `PhysicsFrames.Near`. |
+
+NEB0001 doesn't apply to a frame whose clusters share one scene: its scene never changes. NEB0001 to NEB0004, NEB0006 and NEB0007 are warnings. NEB0005 is off because claims make a nearness test on raw positions safe: two things in different clusters are always at least `ClusterReach` apart, so they never read as near. It is worth turning on where you need the direction or exact distance to something that may be far:
+
+```ini
+# .editorconfig
+[*.cs]
+dotnet_diagnostic.NEB0005.severity = suggestion
+```
+
+To silence one warning, put the reason next to a `#pragma warning disable NEB0004`, or set a rule's severity to `none` in an `.editorconfig`. The package's `docs/frame-analyzer.md` lists each rule's exact matches.
 
 ## Limits
 

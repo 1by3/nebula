@@ -22,6 +22,8 @@ ExportedObj/
 !/cli/Nebula.Cli/Nebula.Cli.csproj
 # ...and the docs site's reference generator
 !/website/tools/ApiGen/*.csproj
+# ...and the frame analyzer and its tests
+!/Packages/com.1by3.nebula/Analyzers~/*/*.csproj
 *.unityproj
 *.sln
 *.suo

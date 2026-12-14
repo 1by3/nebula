@@ -216,10 +216,27 @@ namespace Nebula
 
         /// <summary>
         /// The transform what this container holds is parented under: the root of its physics frame when it has one
-        /// (<see cref="PhysicsFrame.Root"/>), otherwise its own transform. Entities and fixed child containers hang
-        /// here, so their local pose is their container-local pose either way.
+        /// (<see cref="PhysicsFrame.Root"/>, the current cluster's, <c>docs/frame-clusters.md</c>), otherwise its own
+        /// transform. Entities and fixed child containers hang here. Under a frame's root, read their container-local pose
+        /// with <see cref="NetworkIdentity.LocalPosition"/> or <see cref="PhysicsFrame.LocalOf(Transform)"/>, and place them
+        /// with <see cref="PhysicsFrame.Attach(Transform, Double3)"/>: on a worker the root's direct children carry the
+        /// frame's floating origin, so their <c>localPosition</c> is container-local only while that origin is zero. A
+        /// large frame on a worker has a root per cluster: use <see cref="ContentRootAt(Double3)"/> to find the one for a
+        /// place.
         /// </summary>
-        public Transform ContentRoot => Frame != null && Frame.Root != null ? Frame.Root : transform;
+        public Transform ContentRoot => Frame != null && Frame.Cluster.Root != null ? Frame.Root : transform;
+
+        /// <summary><see cref="ContentRoot"/> for Nebula's own code: the current cluster's root, else the primary's, without the ambiguity warning.</summary>
+        internal Transform ContentRootNow => Frame != null && Frame.Cluster.Root != null ? Frame.Cluster.Root : transform;
+
+        /// <summary>
+        /// <see cref="ContentRoot"/> for something that will stand at <paramref name="local"/>, a point in this container's
+        /// own coordinates: for a container with a physics frame, the root of the cluster that owns that point on this
+        /// process (a new cluster when none is near it, on a worker, <c>docs/frame-clusters.md</c> §3); its own transform
+        /// otherwise.
+        /// </summary>
+        public Transform ContentRootAt(Double3 local) =>
+            Frame != null && Frame.Cluster.Root != null ? PhysicsFrames.ClusterForMember(Frame, local, null).Root : transform;
 
         /// <summary>The physics frame this container owns (<see cref="OwnPhysicsFrame"/>) on this process, or null while it has none.</summary>
         public PhysicsFrame Frame { get; internal set; }
@@ -231,6 +248,14 @@ namespace Nebula
         public bool IsRuntime { get; internal set; }
         /// <summary>Runtime containers: the 64-bit id the game registered this container under. 0 otherwise.</summary>
         public ulong RuntimeId { get; internal set; }
+
+        /// <summary>
+        /// A root runtime container registered from its placement: the absolute centre its lease row carries, in double,
+        /// so a scope cluster can stand it about another origin exactly (<c>docs/frame-clusters.md</c> D28). Unset otherwise.
+        /// </summary>
+        internal bool HasPlacedCenter;
+        internal Double3 PlacedCenter;
+
         /// <summary>
         /// Private simulation scope, or zero for the public world. Carried containers follow their carrier, through
         /// every carrier above it. A carrier chain that loops back on itself has no scope and reads as zero.
@@ -298,6 +323,15 @@ namespace Nebula
         public InstanceContainerInfo Instance { get; internal set; }
         /// <summary>Dynamic containers: the entity carrying this container. Null for static ones.</summary>
         public NetworkIdentity Carrier { get; internal set; }
+        /// <summary>
+        /// A carried box whose carrier is not persistent (a planet the game spawns again on every start): the stable key
+        /// under which what rests in it is saved, and read back when the box is here again with authority
+        /// (<c>docs/frame-clusters.md</c> D34). Empty (the default) takes the key of the chunk grid this box hosts, when it
+        /// hosts one (<c>NebulaChunkedWorld.ActivateHostedGrid</c>), as <c>"host:" + gridKey</c>;
+        /// with neither, what rests in it is saved with its pose only and is not brought back. Set it on every start,
+        /// before anything in the box is saved, to the same value; a persistent carrier's own key is used instead.
+        /// </summary>
+        public string RiderKey { get; set; } = "";
         /// <summary>Dynamic containers: the carrier's net id, which names this container on the wire. 0 for static ones.</summary>
         public ulong CarrierNetId => Carrier != null ? Carrier.NetId : 0;
         /// <summary>How this container is named on the wire.</summary>
@@ -362,6 +396,9 @@ namespace Nebula
         internal long CostReplicationBytes;
         internal long CostGatewayBytes;
         internal bool CostTracked;
+
+        /// <summary>Whether the worker has warned that this box is too large to group by its cells in its frame (docs/frame-clusters.md 8b).</summary>
+        internal bool WarnedLargeMember;
 
         /// <summary>State string of the control-plane lease as last applied ("" when there is none). See <see cref="Nebula.LeaseState"/>.</summary>
         public string LeaseState { get; internal set; } = "";
@@ -449,12 +486,26 @@ namespace Nebula
         public void RefreshCache()
         {
             var t = transform;
-            _worldToLocal = t.worldToLocalMatrix;
-            _localToWorld = t.localToWorldMatrix;
-            _rotation = t.rotation;
+            Vector3 lossy;
+            if (ClientScene.MayPose && ClientScene.TryScopeMatrix(t, out var scopeMatrix))
+            {
+                // A box of the scope's own space keeps its cache there when a client poses the scene about a held frame
+                // (docs/frame-clusters.md D31): the registry's hash and the wire's container-local poses are in that space.
+                _localToWorld = scopeMatrix;
+                _worldToLocal = _localToWorld.inverse;
+                _rotation = _localToWorld.rotation;
+                lossy = t.lossyScale;
+            }
+            else
+            {
+                _worldToLocal = t.worldToLocalMatrix;
+                _localToWorld = t.localToWorldMatrix;
+                _rotation = t.rotation;
+                lossy = t.lossyScale;
+            }
             _inverseRotation = Quaternion.Inverse(_rotation);
             var center = _localToWorld.MultiplyPoint3x4(Center);
-            var s = Vector3.Scale(Size, t.lossyScale);
+            var s = Vector3.Scale(Size, lossy);
             _worldBounds = new Bounds(center, new Vector3(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z)));
             _volume = _worldBounds.size.x * _worldBounds.size.y * _worldBounds.size.z;
             _axisAligned = Mathf.Abs(_rotation.w) > 0.99999f;
@@ -582,7 +633,7 @@ namespace Nebula
         public bool ContainsInner(Vector3 local) => BoxDistance(InnerLocal(local) - Center, Size) <= 0f;
 
         /// <summary>A simulation-space point of this container's frame as a container-local one: the frame's origin (D19) comes off.</summary>
-        private Vector3 InnerLocal(Vector3 position) => Frame != null ? Frame.SimulationToLocal(position) : position;
+        private Vector3 InnerLocal(Vector3 position) => Frame != null ? Frame.SimulationToLocalQuietFloat(position) : position;
 
         /// <summary>Whether a point of <paramref name="space"/> is in this box: its inner face when the box owns the space.</summary>
         internal bool ContainsIn(Vector3 point, Container space) => space == this ? ContainsInner(point) : Contains(point);

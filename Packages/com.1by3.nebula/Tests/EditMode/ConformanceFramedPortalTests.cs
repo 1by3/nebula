@@ -22,8 +22,16 @@ namespace Nebula.Tests
     /// </para>
     /// </summary>
     [Category("Conformance")]
+    [TestFixture(false)]
+    [TestFixture(true)]
     public sealed class ConformanceFramedPortalTests
     {
+        private readonly bool _farBody;
+        private FarBodyVariant _far;
+
+        /// <summary>The fixture as it is, and its far-body variant (<see cref="FarBodyVariant"/>, NEB-506).</summary>
+        public ConformanceFramedPortalTests(bool farBody) { _farBody = farBody; }
+
         private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
         private const string Scope = "space/vaults";
         private const string GridKey = "planet/vaults/0";
@@ -50,6 +58,7 @@ namespace Nebula.Tests
         [SetUp]
         public void SetUp()
         {
+            _far = new FarBodyVariant(_farBody);
             PhysicsFrames.SceneFactory = () => EditorSceneManager.NewPreviewScene();
             PhysicsFrames.SceneDisposer = s => EditorSceneManager.ClosePreviewScene(s);
             _definition = ScriptableObject.CreateInstance<WorldDefinition>();
@@ -91,6 +100,8 @@ namespace Nebula.Tests
         [TearDown]
         public void TearDown()
         {
+            _far?.Dispose();
+            _far = null;
             if (_portal != null) typeof(Portal).GetMethod("OnDisable", Flags).Invoke(_portal, null);
             _portal = null;
             _mesh.Dispose();

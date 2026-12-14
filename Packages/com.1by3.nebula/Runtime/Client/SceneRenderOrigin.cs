@@ -67,8 +67,8 @@ namespace Nebula
         /// <summary>
         /// Raised every time cameras start drawing on a client, once everything Nebula moves for drawing is in place: the
         /// scene (by -offset, which is zero when the camera is near Unity's origin or the scene origin is off) and the
-        /// children of each physics frame drawn about a render origin. Unlike <see cref="Shifted"/>, which comes before the
-        /// frames' children are moved and only when the scene is, this is the place to queue draws a game issues itself
+        /// drawn scopes (portals). Unlike <see cref="Shifted"/>, which comes before the drawn scopes are posed and only when
+        /// the scene is moved, this is the place to queue draws a game issues itself
         /// with world matrices (instanced meshes): a matrix built from a transform here is the one Unity draws it with,
         /// and a scene position p is drawn at p - offset. Draws queued here need no putting back.
         /// </summary>
@@ -121,7 +121,9 @@ namespace Nebula
         /// <summary>Raise <see cref="Drawing"/> with the current offset. Called by <see cref="PhysicsFrames"/> after both shifts.</summary>
         internal static void RaiseDrawing()
         {
-            try { Drawing?.Invoke(Offset); }
+            if (Drawing == null) return;
+            using var marker = NebulaMarkers.DrawHandlers.Auto();
+            try { Drawing.Invoke(Offset); }
             catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Drawing threw: {e}"); }
         }
 
@@ -137,7 +139,7 @@ namespace Nebula
 
         /// <summary>
         /// Move the scene and <paramref name="cameras"/> for drawing. Called by <see cref="PhysicsFrames"/> as cameras start
-        /// drawing, after the frames' children took their render origins. Returns the offset used (zero: nothing moved).
+        /// drawing. Returns the offset used (zero: nothing moved).
         /// </summary>
         internal static Vector3 Begin(IReadOnlyList<Camera> cameras, List<PhysicsFrame> frames, PhysicsFrame simulating)
         {
@@ -178,8 +180,12 @@ namespace Nebula
                 Remember(camera.transform);
                 camera.transform.position -= offset;
             }
-            try { Shifted?.Invoke(offset); }
-            catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Shifted threw: {e}"); }
+            if (Shifted != null)
+            {
+                using var marker = NebulaMarkers.DrawHandlers.Auto();
+                try { Shifted.Invoke(offset); }
+                catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Shifted threw: {e}"); }
+            }
             return offset;
         }
 
@@ -187,8 +193,12 @@ namespace Nebula
         internal static void End()
         {
             if (!_shifted) return;
-            try { Restoring?.Invoke(Offset); }
-            catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Restoring threw: {e}"); }
+            if (Restoring != null)
+            {
+                using var marker = NebulaMarkers.DrawHandlers.Auto();
+                try { Restoring.Invoke(Offset); }
+                catch (Exception e) { NebulaLog.Error($"SceneRenderOrigin.Restoring threw: {e}"); }
+            }
             for (int i = Moved.Count - 1; i >= 0; i--)
                 if (Moved[i].Key != null) Moved[i].Key.localPosition = Moved[i].Value;
             Moved.Clear();
@@ -206,8 +216,8 @@ namespace Nebula
             {
                 var go = RootScratch[i];
                 if (go == null || go == _persistentProbe) continue;
-                var canvas = go.GetComponent<Canvas>();
-                if (canvas != null && canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
+                // TryGetComponent: in the Editor a GetComponent that finds nothing allocates a placeholder, every root, every frame.
+                if (go.TryGetComponent<Canvas>(out var canvas) && canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
                 Move(go.transform, offset);
             }
             RootScratch.Clear();

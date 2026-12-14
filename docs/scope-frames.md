@@ -165,7 +165,8 @@ only stand behind the door if its space is turned the way the door is.
   door on this worker still lands the entity to the millimetre. `InstancePoses.Turn(from, to)` is the turn a game applies
   to its own heading bookkeeping (a pawn's yaw) when its entity changes scope.
 - *A client draws each side turned for the other, only while cameras draw* (`DrawnScopes`, after the scene's render
-  origin and the frames' children are placed): each drawn scope that is not the anchor (the scope whose frame the view's
+  origin is placed; a frame's members carry the client's origin and do not move for drawing, `docs/frame-clusters.md`
+  D29): each drawn scope that is not the anchor (the scope whose frame the view's
   frame resolves to) has its root containers posed by its pose against the anchor, and, when the view is not the anchor,
   the cameras are posed by the view's pose; the anchor's roots are never moved. Everything is put back exactly when
   drawing ends, so simulation, prediction and every pose a game reads stay upright. *Since NEB-435 (`docs/portals.md`
@@ -290,7 +291,43 @@ container with large local coordinates (a planet 500 km across), wherever its sc
   filed from a position composed in double (NEB-431: a portal's window decides on it, and a float is 8 m apart 10^8 m out).
 
 Scenario 45 (`ConformanceFramePrecisionTests`) pins these numbers. A scope held by one worker where players are far
-apart on one very large planet is still the existing single-frame trade-off, and the answer to it is more workers, not more frames.
+apart on one very large planet no longer costs precision: the worker simulates each group of things near each other in
+a cluster of its own, with its own physics scene and floating origin (`docs/frame-clusters.md`, M2, NEB-505), so how
+far apart one worker's players are never forces worker count.
+
+The contract for game code inside such a frame (container-tree D11, `docs/frame-clusters.md` §4 and 8d): **`NetworkTick`
+runs in the simulation space of the entity's cluster.** A simulation-space position is a float in one cluster's space;
+each cluster takes its own region of that space (D12), so members of different clusters are at least the cluster reach
+apart and a position names the cluster it is in. Inside an entity's callbacks everything converts through its cluster;
+outside them, through the cluster a position names, or the one `PhysicsFrames.Near` makes current. A distance or
+direction between two things that may be in different clusters is `PhysicsFrames.Offset` or `Distance`, taken in double
+from frame positions. Nothing on the wire, in persistence or in the gateway's records changed: those are container-local
+or absolute, never simulation space.
+
+### A scope's space in clusters (NEB-508)
+
+The same precision for a scope's open space, between its chunks: on a worker, a scope's root containers (its grid's
+chunks, an instance's parts) are grouped at the scope's reach, `ScopeClusters.SetReach` (4,096 m by default), and each
+group is simulated about an origin of its own in the scope's one scene (`docs/frame-clusters.md` §8g, D21 to D28). Two
+ships 10^9 m apart in one scope each step to the millimetre. A scope whose roots are all near each other has one group
+and is exactly as before. What changes for code that reads this scope's frame on such a worker:
+
+- **`ScopeFrame.Cell`, `OriginOffset` and `OriginOffsetPrecise` answer for one cluster.** Inside an entity's callbacks,
+  or inside `using (PhysicsFrames.Near(entity))`, it is the entity's cluster; anywhere else, the scope's primary cluster,
+  with a warning once per call site, and the analyzer's NEB0007 reports such a read at compile time. Convert by
+  position instead: `ContainerRegistry.ToFrame(absolute, instanceId)` and `ContainerRegistry.ToAbsolutePrecise(position,
+  instanceId)` answer through the cluster that owns the point.
+- **`ScopeFrame.Shifted` is raised for the primary cluster's origin only.** The other clusters' moves are
+  `ScopeClusters.Reposed` (cluster, delta, the containers moved); every entity in them has had `OnOriginShifted`.
+- **The worker moves each cluster's origin itself.** For a clustered scope `RuntimeGrid.ShiftOrigin` is ignored with a
+  warning and `KeepOriginNear` returns at once.
+- **An instance's pinned frame (D11) is clustered too.** Its parts near the pin keep the pin's cell; a far part gets an
+  origin of its own. When the instance is one group again the frame takes that group's cell without moving anything, so
+  a pinned frame still never shifts.
+
+Region keys are made from absolute positions through the entity's own cluster (§3 is unchanged), on the worker and on a
+gateway sharing its process. Clients, the wire, lease rows and what is saved do not change: all of them are absolute or
+container-local, and clusters are a worker's own business.
 
 ## 8. Known gaps, for later
 

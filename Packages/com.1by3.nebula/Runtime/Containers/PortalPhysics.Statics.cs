@@ -43,7 +43,7 @@ namespace Nebula
 
         /// <summary>The thin box over a portal's cross-section in its near scene, solid until a body is admitted through an open link (<c>docs/portals.md</c> D28). It stands whether or not the portal has a link.</summary>
         private void EnsureNearAperture(Portal portal, Container near, PortalFace face) =>
-            EnsureNearAperture(portal.PortalId, portal.Aperture, PortalSpaces.SceneOf(near), PortalSpaces.SpaceOf(near), face);
+            EnsureNearAperture(portal.PortalId, portal.Aperture, PortalSpaces.SceneOf(near, face), PortalSpaces.SpaceOf(near), face);
 
         private void EnsureNearAperture(ulong portalId, PortalAperture aperture, Scene scene, Container space, PortalFace face)
         {

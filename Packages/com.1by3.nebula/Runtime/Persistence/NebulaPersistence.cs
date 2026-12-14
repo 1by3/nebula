@@ -111,6 +111,21 @@ namespace Nebula
         private readonly Dictionary<string, object> _carriedRequested = new Dictionary<string, object>();
         /// <summary>Carrier reads issued and not answered yet (at most <see cref="MaxRestoreLoadsInFlight"/>).</summary>
         private int _carriedLoadsInFlight;
+        /// <summary>
+        /// Carried boxes of carriers that are not persistent, by rider key (<see cref="Container.RiderKey"/>, or their hosted
+        /// grid's): what the records filed under the key rest in (D34).
+        /// </summary>
+        private readonly Dictionary<string, Container> _riderBoxes = new Dictionary<string, Container>();
+        /// <summary>Carriers that are not persistent, spawned here with authority, whose box has no rider key yet (<see cref="PumpRiderBoxes"/>).</summary>
+        private readonly List<NetworkIdentity> _riderCandidates = new List<NetworkIdentity>();
+        /// <summary>When each of <see cref="_riderCandidates"/> spawned: one that has no rider key <see cref="RiderKeyWaitSeconds"/> after is dropped.</summary>
+        private readonly List<float> _riderCandidateSince = new List<float>();
+
+        /// <summary>
+        /// How long after a carrier that is not persistent spawns its box may still get a rider key (the game hosting a grid
+        /// in it, or setting <see cref="Container.RiderKey"/>) for what rests in it to be read back (D34).
+        /// </summary>
+        public const float RiderKeyWaitSeconds = 30f;
         /// <summary>Containers whose load came back and was judged, and how many entities each one brought back (see <see cref="ContainerRestored"/>).</summary>
         private readonly Dictionary<string, int> _restoreComplete = new Dictionary<string, int>();
         /// <summary>Records held back because their saver may still hand the entity over; re-judged after another grace.</summary>
@@ -269,12 +284,23 @@ namespace Nebula
             };
 
             var container = identity.Container;
+            (Double3 Position, Quaternion Rotation)? framePose = null;
             if (container != null && container.IsDynamic)
             {
-                // Inside a ship: the record rides its carrier, so the pair comes back together wherever the ship is.
+                // Inside a ship: the record rides its carrier, so the pair comes back together wherever the ship is. A
+                // carrier that is not persistent (a planet the game spawns on every start) is named by its box's rider
+                // key, and what rests in it comes back when the box is here again (D34).
                 var carrier = container.Carrier != null ? container.Carrier.Persistent : null;
+                string riders = carrier == null ? RiderKeyOf(container) : "";
                 if (carrier != null) record.CarrierKey = carrier.EnsureKey();
-                else NebulaLog.Debugf($"persistence: {identity} is inside {container.ContainerId}, whose carrier is not persistent; saving its pose only");
+                else if (riders.Length > 0) { record.CarrierKey = riders; _riderBoxes[riders] = container; }
+                else NebulaLog.Debugf($"persistence: {identity} is inside {container.ContainerId}, whose carrier is not persistent and which has no rider key; saving its pose only");
+                // Resting directly in a carried frame, possibly hundreds of km from its centre: the pose in double too.
+                if (container.OwnPhysicsFrame && identity.Space == container && pe.PersistPose)
+                {
+                    PhysicsFrames.PoseInSpace(identity.transform, container, out var at, out var turn, out _);
+                    framePose = (at, turn);
+                }
             }
             else if (container != null)
             {
@@ -292,7 +318,7 @@ namespace Nebula
             if (pe.PersistVelocity) record.Velocity = identity.Motion.Velocity;
 
             _stateWriter.Reset();
-            PersistentStateCodec.Write(_stateWriter, identity);
+            PersistentStateCodec.Write(_stateWriter, identity, framePose);
             record.State = _stateWriter.ToArray();
             return record;
         }
@@ -418,6 +444,10 @@ namespace Nebula
             {
                 identity.SetContainer(container);
                 identity.SetLocalPose(container, record.LocalPosition, record.LocalRotation);
+                // Saved resting directly in a carried frame: the frame-local pose in double (D34).
+                if (container != null && container.OwnPhysicsFrame && identity.Space == container
+                    && PersistentStateCodec.TryReadFramePose(record.State, out var framePosition, out var frameRotation))
+                    identity.SetFramePose(container, framePosition, frameRotation);
                 if (pe != null)
                 {
                     pe.LastSavedPosition = identity.transform.position;
@@ -531,12 +561,59 @@ namespace Nebula
 
         private Container ResolveContainer(PersistedEntityRecord record)
         {
-            if (!string.IsNullOrEmpty(record.CarrierKey))
-            {
-                var carrier = Find(record.CarrierKey);
-                return carrier != null ? carrier.Carried : null;
-            }
+            if (!string.IsNullOrEmpty(record.CarrierKey)) return CarriedBox(record.CarrierKey);
             return string.IsNullOrEmpty(record.ContainerId) ? null : ContainerRegistry.FindById(record.ContainerId);
+        }
+
+        /// <summary>The carried box a record's <see cref="PersistedEntityRecord.CarrierKey"/> names here: a persistent carrier's, or a box with that rider key (D34).</summary>
+        private Container CarriedBox(string key)
+        {
+            var carrier = Find(key);
+            if (carrier != null) return carrier.Carried;
+            return _riderBoxes.TryGetValue(key, out var box) && box != null && box.Carrier != null ? box : null;
+        }
+
+        /// <summary>The prefix of the rider key a carried box takes from the chunk grid it hosts: <c>"host:" + gridKey</c>.</summary>
+        public const string HostedRiderKeyPrefix = "host:";
+
+        /// <summary>
+        /// The key what rests in a carried box whose carrier is not persistent is saved under (<c>docs/frame-clusters.md</c>
+        /// D34): its <see cref="Container.RiderKey"/>, or <see cref="HostedRiderKeyPrefix"/> and the key of the chunk grid it
+        /// hosts; empty when it has neither.
+        /// </summary>
+        public static string RiderKeyOf(Container box)
+        {
+            if (box == null || !box.IsDynamic) return "";
+            if (!string.IsNullOrEmpty(box.RiderKey)) return box.RiderKey;
+            var hosted = Nebula.World.NebulaChunks.HostedGridsIn(box.ScopeKey);
+            for (int i = 0; i < hosted.Count; i++)
+                if (hosted[i] != null && hosted[i].HostContainerId == box.ContainerId) return HostedRiderKeyPrefix + hosted[i].GridKey;
+            return "";
+        }
+
+        /// <summary>
+        /// Carriers that are not persistent, spawned here with authority: once a box has a rider key (the game set one, or
+        /// hosted a grid in it), what rests in it is read back with the carriers due (<see cref="PumpCarried"/>). A carrier
+        /// handed here keeps what it carries alive and is not read for (its riders came with it).
+        /// </summary>
+        private void PumpRiderBoxes(float now)
+        {
+            for (int i = _riderCandidates.Count - 1; i >= 0; i--)
+            {
+                var carrier = _riderCandidates[i];
+                bool gone = carrier == null || !carrier.IsSpawned || !carrier.HasAuthority || carrier.Carried == null;
+                string key = gone ? "" : RiderKeyOf(carrier.Carried);
+                if (!gone && key.Length == 0 && now - _riderCandidateSince[i] < RiderKeyWaitSeconds) continue;
+                _riderCandidates.RemoveAt(i);
+                _riderCandidateSince.RemoveAt(i);
+                if (key.Length == 0) continue;
+                _riderBoxes[key] = carrier.Carried;
+                if (!_carriedRequested.TryGetValue(key, out var asked) || asked != null)
+                {
+                    _carriedRequested[key] = null;
+                    _carriersDue.Add(key);
+                }
+            }
         }
 
         // ---------------------------------------------------------------------------------------- restore planning
@@ -582,6 +659,7 @@ namespace Nebula
             // heartbeat lands again (docs/persistence-durability.md D8); what changes meanwhile stays dirty.
             if (_worker != null && _worker.IsFenced) return;
             PumpRestores(now);
+            PumpRiderBoxes(now);
             PumpCarried();
             PumpWaiting(now);
             PumpCheckpoints(now);
@@ -644,8 +722,8 @@ namespace Nebula
                     string key = _carriersDue[taken++];
                     // Despawned, or already asked for since (a stale entry left behind by a despawn and respawn).
                     if (!_carriedRequested.TryGetValue(key, out var asked) || asked != null) continue;
-                    var carrier = Find(key);
-                    if (carrier == null || !carrier.HasAuthority || carrier.Carried == null) { _carriedRequested.Remove(key); continue; }
+                    var box = CarriedBox(key);
+                    if (box == null || box.Carrier == null || !box.Carrier.HasAuthority) { _carriedRequested.Remove(key); continue; }
                     (batch ?? (batch = new List<string>())).Add(key);
                 }
                 _carriersDue.RemoveRange(0, taken);
@@ -843,6 +921,13 @@ namespace Nebula
         private void OnEntitySpawned(NetworkIdentity identity)
         {
             var pe = identity != null ? identity.Persistent : null;
+            // A carrier that is not persistent, spawned here with authority (a planet the game spawns on every start):
+            // what rests in its box comes back once the box has a rider key (D34, PumpRiderBoxes).
+            if (pe == null && identity != null && identity.HasAuthority && identity.Carried != null && !_riderCandidates.Contains(identity))
+            {
+                _riderCandidates.Add(identity);
+                _riderCandidateSince.Add(Now());
+            }
             if (pe == null) return;
             string key = pe.Key;
             if (string.IsNullOrEmpty(key) && identity.HasAuthority) key = pe.EnsureKey();
@@ -884,8 +969,8 @@ namespace Nebula
         private void OnCarriedRecords(string carrierKey, IReadOnlyList<PersistedEntityRecord> records)
         {
             if (records == null || records.Count == 0) return;
-            var carrier = Find(carrierKey);
-            if (carrier == null || !carrier.HasAuthority || carrier.Carried == null) return;
+            var box = CarriedBox(carrierKey);
+            if (box == null || box.Carrier == null || !box.Carrier.HasAuthority) return;
             int restored = 0;
             for (int i = 0; i < records.Count; i++)
             {
@@ -894,11 +979,20 @@ namespace Nebula
                 if (Find(record.Key) != null) continue;
                 if (Restore(record) != null) restored++;
             }
-            if (restored > 0) NebulaLog.Info($"persistence: restored {restored} persisted entities into {carrier.Carried.ContainerId}");
+            if (restored > 0) NebulaLog.Info($"persistence: restored {restored} persisted entities into {box.ContainerId}");
         }
 
         private void OnEntityDespawned(NetworkIdentity identity)
         {
+            int candidate = identity != null ? _riderCandidates.IndexOf(identity) : -1;
+            if (candidate >= 0) { _riderCandidates.RemoveAt(candidate); _riderCandidateSince.RemoveAt(candidate); }
+            if (identity != null && identity.Carried != null)
+            {
+                _scratchKeys.Clear();
+                foreach (var kv in _riderBoxes) if (kv.Value == null || kv.Value == identity.Carried) _scratchKeys.Add(kv.Key);
+                for (int i = 0; i < _scratchKeys.Count; i++) { _riderBoxes.Remove(_scratchKeys[i]); _carriedRequested.Remove(_scratchKeys[i]); }
+                _scratchKeys.Clear();
+            }
             var pe = identity != null ? identity.Persistent : null;
             if (pe == null) return;
             _tracked.Remove(pe);

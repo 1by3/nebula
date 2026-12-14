@@ -1,0 +1,70 @@
+---
+title: "ScopeCluster"
+description: "One group of a scope's root containers that a worker simulates about an origin of its own (docs/frame-clusters.md D21): the scope's root chunks, and whatever else stands directly in the scope's space, near each other."
+---
+
+<div className="text-sm text-fd-muted-foreground">Class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/ScopeClusters.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/ScopeClusters.cs)</div>
+
+```csharp
+public sealed class ScopeCluster
+```
+
+One group of a scope's root containers that a worker simulates about an origin of its own (`docs/frame-clusters.md` D21): the scope's root chunks, and whatever else stands directly in the scope's space, near each other. A member stands at its absolute position plus [`OriginOffset`](#originoffset), inside the cluster's claim of the scope's one physics scene. A scope whose members are all near each other has no clusters at all and is exactly as before; [`ScopeClusters.ClustersOf`](/docs/reference/containers/scope-clusters#clustersof) is empty for it.
+
+## Properties
+
+### InstanceId [#instanceid]
+
+```csharp
+public ulong InstanceId { get; }
+```
+
+The scope's isolation id.
+
+### Cell [#cell]
+
+```csharp
+public Vector3Int Cell { get; }
+```
+
+The cell of the scope's grid that sits at Unity's origin for this cluster's members: a member stands at its absolute position less this cell's corner ([`OriginOffset`](#originoffset)). The primary cluster's is the scope frame's own ([`ScopeFrame.Cell`](/docs/reference/world/scope-frame#cell)).
+
+### OriginOffset [#originoffset]
+
+```csharp
+public Double3 OriginOffset { get; }
+```
+
+Where absolute (0,0,0) sits in this cluster's simulation space, in double: what an absolute position is shifted by.
+
+### IsPrimary [#isprimary]
+
+```csharp
+public bool IsPrimary { get; }
+```
+
+Whether this is the scope's primary cluster, whose origin is the scope frame's own.
+
+### Released [#released]
+
+```csharp
+public bool Released { get; }
+```
+
+Whether the cluster was given back (merged into another, or emptied).
+
+### Members [#members]
+
+```csharp
+public IReadOnlyList<Container> Members { get; }
+```
+
+The root containers standing in this cluster.
+
+## Methods
+
+### ToString [#tostring]
+
+```csharp
+public override string ToString();
+```

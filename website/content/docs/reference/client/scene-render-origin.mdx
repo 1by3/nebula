@@ -79,7 +79,7 @@ Raised as drawing ends, before Nebula puts back what it moved, with the offset t
 public static event Action<Vector3> Drawing;
 ```
 
-Raised every time cameras start drawing on a client, once everything Nebula moves for drawing is in place: the scene (by -offset, which is zero when the camera is near Unity's origin or the scene origin is off) and the children of each physics frame drawn about a render origin. Unlike [`Shifted`](#shifted), which comes before the frames' children are moved and only when the scene is, this is the place to queue draws a game issues itself with world matrices (instanced meshes): a matrix built from a transform here is the one Unity draws it with, and a scene position p is drawn at p - offset. Draws queued here need no putting back.
+Raised every time cameras start drawing on a client, once everything Nebula moves for drawing is in place: the scene (by -offset, which is zero when the camera is near Unity's origin or the scene origin is off) and the drawn scopes (portals). Unlike [`Shifted`](#shifted), which comes before the drawn scopes are posed and only when the scene is moved, this is the place to queue draws a game issues itself with world matrices (instanced meshes): a matrix built from a transform here is the one Unity draws it with, and a scene position p is drawn at p - offset. Draws queued here need no putting back.
 
 ## Methods
 

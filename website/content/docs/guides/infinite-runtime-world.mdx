@@ -437,6 +437,20 @@ frame.Shifted += delta => { };    // move anything of this world Nebula does not
 
 The public world's frame is `WorldOrigin`, exactly as before, so a game with one world sees no change. A **client** still has one origin: the frame of the scope its pawn stands in. A pawn aboard a carrier, such as a ship, counts as standing in the chunk the carrier is in, at any depth of carriers: the client follows that chunk's grid, and workers lease the ring of chunks around the pawn's world position as the ship flies. `NebulaChunks.GridHolding(container)` returns the grid of the chunk a container stands in. Nothing about poses, prediction or interpolation differs between a scoped client and a public one.
 
+### Moving a world's origin yourself
+
+A game that keeps a world's origin by its own rule (a ship's cell rather than the pawn's, say) moves it with `RuntimeGrid.ShiftOrigin` or `KeepOriginNear`. On a client, do it in `NebulaClient.StateApplied`. The client raises it once a frame after the state it received has been applied and before it poses anything for drawing:
+
+```csharp
+client.StateApplied += () =>
+{
+    var grid = NebulaChunks.GridFor("space/sol");
+    grid.ShiftOrigin(grid.CoordOf(ship));   // the ship's cell with this frame's state applied; no-op when already there
+};
+```
+
+Nebula then poses everything once, about the origin you chose. If you shift from your own `Update` ordered before the client's, the frame a far placement arrives (a ship dropping out of a warp 51,000 km away) is drawn about the old origin. That frame is 5×10^7 m out in float, which is metres off, and the camera jumps. Only read state and shift origins in the handler. Do not spawn, despawn, send or change ownership there.
+
 A scope can also hold chunk grids hosted by a moving container, such as a planet flying through a star system. See [Stream a planet's ground around players](/docs/guides/physics-frames#stream-a-planets-ground-around-players).
 
 This is also why a worker never costs more because a mesh has more worlds. The assignment policy and the autoscaler weigh containers by measured load and know nothing about scopes, so a dozen quiet worlds consolidate onto one worker exactly as a dozen quiet chunks of one world would.

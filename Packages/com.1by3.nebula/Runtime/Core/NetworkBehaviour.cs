@@ -63,9 +63,19 @@ namespace Nebula
         /// <summary>
         /// Partitioned worlds: the floating origin moved by <paramref name="delta"/>. The transform was moved with
         /// its container; add the delta to any frame position this behaviour caches itself (a target, a path, a
-        /// history buffer). Not called in single-scene games.
+        /// history buffer). Called on a worker only: a client moving a frame's origin as its render anchor travels raises
+        /// <see cref="PhysicsFrame.Shifted"/> instead (<c>docs/frame-clusters.md</c> D29). Not called in single-scene games.
         /// </summary>
         public virtual void OnOriginShifted(Vector3 delta) { }
+
+        /// <summary>
+        /// Worker: this entity was moved into another physics scene: its frame's members were regrouped into another
+        /// cluster (<c>docs/frame-clusters.md</c> §3), always together with <see cref="OnOriginShifted"/>. A behaviour that
+        /// keeps a <see cref="PhysicsScene"/> refreshes it here (or reads <see cref="NetworkIdentity.PhysicsScene"/> when it
+        /// needs one). Unity raises <c>OnCollisionEnter</c> and <c>OnTriggerEnter</c> again on the next step for what the
+        /// entity's bodies already touched; <see cref="PhysicsFrames.IsReentry"/> tells them apart. Empty by default.
+        /// </summary>
+        public virtual void OnPhysicsSceneChanged() { }
         /// <summary>Authoritative simulation step at the network tick rate. Not called for ghosts or on clients.</summary>
         public virtual void NetworkTick(uint tick, float deltaTime) { }
 

@@ -24,7 +24,7 @@ namespace Nebula
             if (Application.isPlaying)
             {
                 var near = NearContainer;
-                var nearScene = PortalSpaces.SceneOf(near);
+                var nearScene = PortalSpaces.SceneOf(near, NearFace);
                 if (near != null && PortalSpaces.Usable(nearScene))
                 {
                     var face = NearFace;
@@ -35,7 +35,7 @@ namespace Nebula
                 foreach (var link in _links.Values)
                 {
                     var far = link.FarEntry;
-                    var farScene = PortalSpaces.SceneOf(far);
+                    var farScene = far != null ? PortalSpaces.SceneOf(far, link.FarFace) : default;
                     if (far == null || link.FarScope == 0 || !PortalSpaces.Usable(farScene)) continue;
                     var face = link.FarFace;
                     var frame = PortalSpaces.FaceFrame(face, PortalSpaces.SpaceOf(far));

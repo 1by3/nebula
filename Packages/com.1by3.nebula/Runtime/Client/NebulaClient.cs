@@ -329,6 +329,19 @@ namespace Nebula
         /// </summary>
         public event Action ReconnectGaveUp;
         /// <summary>
+        /// Raised once a frame while connected, after the state received this frame has been applied (messages polled,
+        /// corrections replayed, remote entities interpolated, the local scope followed) and before Nebula poses anything
+        /// for drawing (physics frames, <see cref="ClientScene"/>, the scope-anchored roots). This is where a game that
+        /// owns a scope's origin moves it (<see cref="Nebula.World.RuntimeGrid.ShiftOrigin"/>, or
+        /// <see cref="Nebula.World.RuntimeGrid.KeepOriginNear(NetworkIdentity,int)"/>): read where things are, in the
+        /// scope's own space or absolute, decide, shift; Nebula then poses everything once against the final origin, so
+        /// a far placement (a ship dropping out of a warp) is never drawn about the old origin for a frame. Moving an
+        /// origin from an earlier <c>Update</c> reads the positions the last frame left, before this frame's state.
+        /// Only shift origins and read state here: do not spawn, despawn, send or change ownership. Handlers that throw
+        /// are logged and the frame goes on.
+        /// </summary>
+        public event Action StateApplied;
+        /// <summary>
         /// The local player's pawn was despawned while the connection stayed up. The cause says whether the worker
         /// that simulated it failed (<see cref="LocalPlayerLossCause.WorkerLost"/>: the gateway is placing the player
         /// again and <see cref="LocalPlayerSpawned"/> follows) or the server removed it
@@ -1122,6 +1135,8 @@ namespace Nebula
             if (_destroyedScratch.Count > 0) DropDestroyed();
             TrackCarrier();
             FollowLocalScope();
+            // The game's origin rule runs against this frame's state, before anything is posed for drawing (NEB-524).
+            RaiseStateApplied();
             // Physics frames: sample their motion and put every frame root at its frame's world pose, now that the
             // carriers were interpolated, so everything that runs after this (cameras) sees one world (D11, D14).
             NebulaMarkers.ClientFrames.Begin();
@@ -1194,6 +1209,18 @@ namespace Nebula
             InstanceScenes.SetView(scope);
         }
 
+        /// <summary>Raise <see cref="StateApplied"/>, each handler on its own: one that throws is logged and the rest still run.</summary>
+        private void RaiseStateApplied()
+        {
+            var handlers = StateApplied;
+            if (handlers == null) return;
+            foreach (var d in handlers.GetInvocationList())
+            {
+                try { ((Action)d)(); }
+                catch (Exception e) { NebulaLog.Error($"StateApplied handler threw: {e}"); }
+            }
+        }
+
         /// <summary>Telemetry for the hull under the local pawn: a rendered jump the reported velocity does not explain is a hitch the pilot sees.</summary>
         private void TrackCarrier()
         {
@@ -1256,7 +1283,7 @@ namespace Nebula
             // worker does between a carrier's tick and its contents', or the deck is a frame behind under the pawn.
             // On a client that renders frames every prediction step's BeginSimulation syncs before it simulates, so
             // only the portal step of a pawn outside a frame needs it here. A sync of its own here would also take
-            // everything drawing moved, a whole physics frame's colliders (D25), and the step's move of that frame
+            // everything posing for drawing moved, a whole physics frame's colliders, and the step's move of that frame
             // would take them all again (NEB-445).
             bool portalStep = pawn && (Portals.Known.Count > 0 || _portalPhysics.HasRigs);
             bool pawnFramed = pawn && LocalPlayer.Space != null && LocalPlayer.Space.Frame != null;

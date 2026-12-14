@@ -24,7 +24,38 @@ namespace Nebula
             var space = container.InnerSpace;
             if (space == null) return container.gameObject.scene;
             var frame = space.Frame;
-            return frame != null ? frame.Scene : default;
+            if (frame == null) return default;
+            // A container in a frame simulates in the scene of the cluster it hangs under (docs/frame-clusters.md).
+            if (container != space)
+            {
+                var cluster = frame.ClusterUnder(container.transform);
+                if (cluster != null) return cluster.Scene;
+            }
+            return frame.Cluster.Scene;
+        }
+
+        /// <summary>
+        /// <see cref="SceneOf(Container)"/> for the side of a portal whose face is <paramref name="face"/>: a face standing
+        /// directly in a frame simulated in several clusters is in the scene of the cluster that owns its place, the
+        /// cluster <see cref="FaceFrame"/> poses it in.
+        /// </summary>
+        public static Scene SceneOf(Container container, in PortalFace face)
+        {
+            if (container == null) return default;
+            var space = container.InnerSpace;
+            var frame = space != null ? space.Frame : null;
+            if (frame == null || container != space || frame.Clusters.Count < 2) return SceneOf(container);
+            var cluster = ClusterOfFace(face, space);
+            return cluster != null ? cluster.Scene : frame.Cluster.Scene;
+        }
+
+        /// <summary>The cluster of <paramref name="space"/>'s frame a portal's face stands in: the one that owns its place, else the current one.</summary>
+        internal static FrameCluster ClusterOfFace(in PortalFace face, Container space)
+        {
+            var frame = space.Frame;
+            if (frame.Clusters.Count < 2 || !PhysicsFrames.InSimulationPose(space)) return frame.Cluster;
+            var local = PhysicsFrames.ConvertLocal(ContainerRegistry.ToFramePrecise(face.Origin, face.Scope), null, space);
+            return frame.ClusterAt(local) ?? frame.Cluster;
         }
 
         /// <summary>Whether a scene can hold physics objects now.</summary>
@@ -40,16 +71,20 @@ namespace Nebula
         {
             if (space == null) return new PortalFaceFrame(ContainerRegistry.ToFrame(face.Origin, face.Scope), face.Rotation);
             var frame = space.Frame;
-            if (frame == null || !frame.Scene.IsValid()) return default;
+            if (frame == null || !frame.Cluster.Scene.IsValid()) return default;
             var scopePoint = ContainerRegistry.ToFramePrecise(face.Origin, face.Scope);
             var local = PhysicsFrames.ConvertLocal(scopePoint, null, space);
             var localRotation = Normalized(PhysicsFrames.ConvertLocal(face.Rotation, null, space));
             if (PhysicsFrames.InSimulationPose(space))
             {
-                var offset = frame.RootOffset;
-                var position = new Vector3((float)(local.X + offset.x), (float)(local.Y + offset.y), (float)(local.Z + offset.z));
-                var rotation = frame.Root != null ? frame.Root.rotation * localRotation : localRotation;
-                return new PortalFaceFrame(position, Normalized(rotation));
+                // In the simulation space of the cluster that owns the face's place (docs/frame-clusters.md §5).
+                var cluster = frame.Clusters.Count > 1 ? frame.ClusterAt(local) ?? frame.Cluster : frame.Cluster;
+                using (PhysicsFrames.Enter(cluster))
+                {
+                    var position = frame.LocalToSimulation(local);
+                    var rotation = frame.Cluster.Root != null ? frame.Cluster.Root.rotation * localRotation : localRotation;
+                    return new PortalFaceFrame(position, Normalized(rotation));
+                }
             }
             if (!frame._posed) return default; // a client's frame that has not been drawn yet has no pose to read
             return new PortalFaceFrame(frame.LocalToRenderPrecise(local).ToVector3(), Normalized(frame.LocalToRender(localRotation)));

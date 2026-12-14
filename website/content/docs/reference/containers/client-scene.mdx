@@ -1,0 +1,257 @@
+---
+title: "ClientScene"
+description: "How a rendering client lays out its scene (docs/frame-clusters.md D31, NEB-519)."
+---
+
+<div className="text-sm text-fd-muted-foreground">Static class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/ClientScene.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/ClientScene.cs)</div>
+
+```csharp
+public static class ClientScene
+```
+
+How a rendering client lays out its scene (`docs/frame-clusters.md` D31, NEB-519). By default the client **holds** one physics frame, the one with the most content in the render anchor's chain of frames (a planet the player walks on, a ship the player stands in): that frame stays at its simulation pose for good (its pivot and root at the identity, its members about its floating origin), so nothing below its root is written to draw it, predict in it or turn it. The scene *is* the held frame's simulation space, and the rest of the world is posed about it: every other frame's pivot, the scope's own roots that Nebula places (the replicas standing in the scope's space, the scope's runtime containers and what is parented under them) and every [`ScopeAnchored`](/docs/reference/containers/scope-anchored) object (a sun light, a sky dome, a far planet's impostor) are written once a frame at their scope-space pose seen from the held frame. A planet turning under the player turns the sky, not the ground.
+
+The poses hold for the whole frame, not only while cameras draw: what `Update`, `LateUpdate`, `FixedUpdate` and drawing read from a transform is the scene as it stands, and every conversion Nebula offers ([`ContainerRegistry.ToFrame`](/docs/reference/containers/container-registry#toframe), [`ContainerRegistry.ToAbsolutePrecise`](/docs/reference/containers/container-registry#toabsoluteprecise), [`PhysicsFrame.LocalToRenderPrecise`](/docs/reference/containers/physics-frame#localtorenderprecise), [`PhysicsFrames.Offset`](/docs/reference/containers/physics-frames#offset) and the others) answers in it. [`SceneToScope`](#scenetoscope) and [`ScopeToScene`](#scopetoscene) convert between the scene and the scope's own space (what the client's scope frame held before: the space of the scope's containers and of the wire), which is fixed to the stars while the scene turns with the held frame.
+
+The client **folds** instead (the model before D31: each frame's pivot posed at its carrier, the scope's space being the scene) when no frame can be held: there is no render anchor, the anchor stands in no frame (open space), the client predicts something standing in the scope's own space (a ship it pilots, its pawn on a space walk), the client draws another scope through a portal, the frame's carrier is scaled, or the anchor moves so fast in the frame that its origin would move more than once every [`FastMotionSeconds`](#fastmotionseconds). [`Reason`](#reason) says which, and [`HeldPoses`](#heldposes), [`FoldedPoses`](#foldedposes) and [`FoldedPosesFor`](#foldedposesfor) count each path.
+
+## Fields
+
+### OriginShiftThreshold [#originshiftthreshold]
+
+```csharp
+public static float OriginShiftThreshold = 1024f;
+```
+
+How far, in metres, the render anchor may be from the held frame's origin before the client moves that origin to it (D31): the client's own rule for the frame it holds, apart from the worker's ([`PhysicsFrames.OriginShiftThreshold`](/docs/reference/containers/physics-frames#originshiftthreshold)), which the client still uses for every other frame.
+
+### OriginShiftStep [#originshiftstep]
+
+```csharp
+public static float OriginShiftStep = 512f;
+```
+
+The grid, in metres, a held frame's moved origin snaps to on a client (D31).
+
+### FastMotionSeconds [#fastmotionseconds]
+
+```csharp
+public static float FastMotionSeconds = 2f;
+```
+
+The client folds while the render anchor moves through the frame it would hold faster than [`OriginShiftThreshold`](#originshiftthreshold) in this many seconds (its origin would move that often, and each move poses everything in the frame again). Smoothed over about a quarter of a second; a jump of more than the threshold in one frame (a teleport) is not counted as speed.
+
+### RotateAmbientProbe [#rotateambientprobe]
+
+```csharp
+public static bool RotateAmbientProbe = true;
+```
+
+Turn `RenderSettings.ambientProbe` with the scope while a frame is held (D31): the probe the game sets is taken as lit in the scope's space (the sky about the sun) and drawn turned into the scene. On by default.
+
+### AmbientProbeStepDegrees [#ambientprobestepdegrees]
+
+```csharp
+public static float AmbientProbeStepDegrees = 0.05f;
+```
+
+How far, in degrees, the scope turns in the scene before the ambient probe is turned again.
+
+### ReflectionRefreshDegrees [#reflectionrefreshdegrees]
+
+```csharp
+public static float ReflectionRefreshDegrees;
+```
+
+How far, in degrees, the scope may turn in the scene before [`ReflectionRefreshDue`](#reflectionrefreshdue) is raised, so a game can render its environment reflection again. Zero (the default) raises nothing.
+
+## Properties
+
+### AnchorSpeed [#anchorspeed]
+
+```csharp
+public static double AnchorSpeed { get; }
+```
+
+The render anchor's speed through the frame it stands in, in metres a second, as the fast-motion rule reads it: the anchor's frame-local motion each rendered frame over `Time.unscaledDeltaTime`, smoothed over about a quarter of a second. The client folds above [`OriginShiftThreshold`](#originshiftthreshold) / [`FastMotionSeconds`](#fastmotionseconds) (512 m/s by default) and holds again below half that. Zero while nothing is measured.
+
+### Holding [#holding]
+
+```csharp
+public static bool Holding { get; }
+```
+
+Whether the client holds a frame now (see the class remarks).
+
+### HeldFrame [#heldframe]
+
+```csharp
+public static PhysicsFrame HeldFrame { get; }
+```
+
+The frame the client holds at its simulation pose, or null while it folds.
+
+### HeldScope [#heldscope]
+
+```csharp
+public static ulong HeldScope { get; }
+```
+
+The scope (its instance id) the held frame is in: the scope the scene is posed for. Zero while folded.
+
+### Reason [#reason]
+
+```csharp
+public static FoldReason Reason { get; }
+```
+
+Why the client folded on its last pose (`FoldReason.None` while it holds a frame).
+
+### HeldPoses [#heldposes]
+
+```csharp
+public static long HeldPoses { get; }
+```
+
+How many times the client has posed its scene holding a frame.
+
+### FoldedPoses [#foldedposes]
+
+```csharp
+public static long FoldedPoses { get; }
+```
+
+How many times the client has posed its scene folded, for any reason.
+
+### SceneOriginInScope [#sceneorigininscope]
+
+```csharp
+public static Double3 SceneOriginInScope { get; }
+```
+
+Where the scene's origin stands in the scope's own space (the held frame's simulation origin there). Zero while folded.
+
+### SceneRotationInScope [#scenerotationinscope]
+
+```csharp
+public static Quaternion SceneRotationInScope { get; }
+```
+
+How the scene's axes are turned in the scope's own space (the held frame's orientation there). Identity while folded.
+
+## Events
+
+### ReflectionRefreshDue [#reflectionrefreshdue]
+
+```csharp
+public static event Action<float> ReflectionRefreshDue;
+```
+
+Raised once the scope has turned in the scene by [`ReflectionRefreshDegrees`](#reflectionrefreshdegrees) or more since the last time (or since the client started holding), with the turn in degrees. Off until [`ReflectionRefreshDegrees`](#reflectionrefreshdegrees) is set.
+
+## Methods
+
+### FoldedPosesFor [#foldedposesfor]
+
+```csharp
+public static long FoldedPosesFor(FoldReason reason);
+```
+
+How many times the client has posed its scene folded for `reason`.
+
+### SceneToScope [#scenetoscope]
+
+```csharp
+public static Double3 SceneToScope(Double3 scene);
+public static Quaternion SceneToScope(Quaternion scene);
+```
+
+A point of the scene as a point of the held scope's own space (unchanged while folded).
+
+### ScopeToScene [#scopetoscene]
+
+```csharp
+public static Double3 ScopeToScene(Double3 scope);
+public static Quaternion ScopeToScene(Quaternion scope);
+```
+
+A point of the held scope's own space as a point of the scene (unchanged while folded).
+
+### SceneToScopeDirection [#scenetoscopedirection]
+
+```csharp
+public static Vector3 SceneToScopeDirection(Vector3 scene);
+```
+
+A direction of the scene as one of the held scope's own space (a sun direction, a velocity).
+
+### ScopeToSceneDirection [#scopetoscenedirection]
+
+```csharp
+public static Vector3 ScopeToSceneDirection(Vector3 scope);
+```
+
+A direction of the held scope's own space as one of the scene.
+
+### MarkPosedInScene [#markposedinscene]
+
+```csharp
+public static void MarkPosedInScene(GameObject root);
+```
+
+Mark a top-level object as posed by the game in the scene itself (as a [`PosedInScene`](/docs/reference/containers/posed-in-scene) component does), so the client does not warn that nothing poses it with the scope. Nothing is written to it. Mark it before the client first holds a frame with it loaded: an object already warned about stays warned about. The mark lasts until [`UnmarkPosedInScene`](#unmarkposedinscene) or until the object is destroyed, across sessions.
+
+| Parameter | Description |
+| --- | --- |
+| `root` | The top-level object (a pool's root, a far-ground root, a telegraph view). |
+
+### UnmarkPosedInScene [#unmarkposedinscene]
+
+```csharp
+public static void UnmarkPosedInScene(GameObject root);
+```
+
+Take back [`MarkPosedInScene`](#markposedinscene); an object scanned already is not warned about later.
+
+| Parameter | Description |
+| --- | --- |
+| `root` | The object marked. |
+
+### IsPosedInScene [#isposedinscene]
+
+```csharp
+public static bool IsPosedInScene(GameObject root);
+```
+
+Whether `root` is posed by the game in the scene: marked with [`MarkPosedInScene`](#markposedinscene) or carrying a [`PosedInScene`](/docs/reference/containers/posed-in-scene) component.
+
+| Parameter | Description |
+| --- | --- |
+| `root` | The object. |
+
+**Returns:** True when the client leaves it to the game.
+
+## Nested types
+
+### FoldReason [#foldreason]
+
+```csharp
+public enum FoldReason
+```
+
+Why the client folded on its last pose, or `None` while it holds a frame.
+
+#### Members
+
+| Name | Value | Description |
+| --- | --- | --- |
+| <span id="none"></span>`None` |  | The client holds a frame. |
+| <span id="notrendering"></span>`NotRendering` |  | This process does not render frames (a worker, a gateway), or has not posed yet. |
+| <span id="forced"></span>`Forced` |  | A test asked for the folded model. |
+| <span id="noframes"></span>`NoFrames` |  | The client has no physics frame. |
+| <span id="noanchor"></span>`NoAnchor` |  | There is no render anchor ([`PhysicsFrames.RenderAnchor`](/docs/reference/containers/physics-frames#renderanchor), the content anchor). |
+| <span id="openspace"></span>`OpenSpace` |  | The render anchor stands in no frame: it is in the scope's own space. |
+| <span id="predictsinscopespace"></span>`PredictsInScopeSpace` |  | The client predicts an entity that stands in the scope's own space (a ship it pilots, its pawn outside every frame). |
+| <span id="portals"></span>`Portals` |  | The client draws another scope through a portal (`docs/portals.md` D41). |
+| <span id="scaled"></span>`Scaled` |  | The frame's carrier is scaled. |
+| <span id="fastmotion"></span>`FastMotion` |  | The anchor moves faster in the frame than [`OriginShiftThreshold`](#originshiftthreshold) per [`FastMotionSeconds`](#fastmotionseconds). |

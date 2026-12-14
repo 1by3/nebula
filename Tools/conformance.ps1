@@ -72,6 +72,24 @@ if ($trx) {
     Add-Tier 'dotnet (Nebula.Services.Tests)' $false 0 0 0 @() "no TRX result produced (dotnet test exit $dotnetExit)"
 }
 
+# The frame analyzer's tests (docs/frame-analyzer.md): pure C#, every test in the project.
+Write-Host "[conformance] dotnet: Nebula.Analyzers.Tests" -ForegroundColor Cyan
+$analyzerTests = Join-Path $repo 'Packages/com.1by3.nebula/Analyzers~/Nebula.Analyzers.Tests/Nebula.Analyzers.Tests.csproj'
+$analyzerDir = Join-Path $out 'analyzers'
+& dotnet test $analyzerTests --logger "trx;LogFileName=analyzers.trx" --results-directory $analyzerDir --nologo -v quiet |
+    Where-Object { $_ -notmatch 'warning CS' } | ForEach-Object { Write-Host "  $_" }
+$analyzerExit = $LASTEXITCODE
+$trx = Get-ChildItem $analyzerDir -Filter '*.trx' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($trx) {
+    [xml]$doc = Get-Content $trx.FullName -Raw
+    $counters = $doc.TestRun.ResultSummary.Counters
+    $failedNames = @($doc.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' } | ForEach-Object { $_.testName })
+    $skipped = [int]$counters.total - [int]$counters.passed - [int]$counters.failed
+    Add-Tier 'dotnet (Nebula.Analyzers.Tests)' $true ([int]$counters.passed) ([int]$counters.failed) $skipped $failedNames ''
+} else {
+    Add-Tier 'dotnet (Nebula.Analyzers.Tests)' $false 0 0 0 @() "no TRX result produced (dotnet test exit $analyzerExit)"
+}
+
 # ---------------------------------------------------------------------------------------------- unity tiers
 # EditMode holds the tiers A to C scenarios; PlayMode holds the ones that need physics scenes, which only exist in play mode
 # (docs/portals.md, section 14 item 13). Both run the tests tagged Conformance, in the same batchmode Editor.

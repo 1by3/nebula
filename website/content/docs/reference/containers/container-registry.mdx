@@ -111,6 +111,14 @@ public static Func<Container, Vector3, bool> RuntimeClaims { get; set; }
 
 Optional say over whether a runtime container placed inside another (a chunk of a hosted grid, `docs/container-tree.md` D22) holds a point that its box holds: given the container and the point in its space, false keeps the container out of resolution (D3) for that point. A grid whose cells' boxes overlap, such as a curved surface's, decides membership by the cell instead of the box. Null, or true, keeps the box's answer. `Nebula.World.NebulaChunks` installs it. Reset when a new play session starts.
 
+### HeldAtExit [#heldatexit]
+
+```csharp
+public static long HeldAtExit { get; }
+```
+
+Resolves that kept an entity in the frame it was leaving because no box of the clustered scope's space holds the exit point yet (`docs/frame-clusters.md` D32): it leaves once a chunk is registered there. A count that keeps growing means nothing leases the space at a frame's edge.
+
 ## Events
 
 ### Rebuilt [#rebuilt]
@@ -372,7 +380,7 @@ public static Double3 ToAbsolutePrecise(Vector3 frame, ulong instanceId);
 public static Double3 ToAbsolutePrecise(Double3 frame, ulong instanceId);
 ```
 
-The inverse of [`ToFrame`](#toframe): a frame position as an absolute one, in double.
+The inverse of [`ToFrame`](#toframe): a frame position as an absolute one, in double. On a client holding a frame of that scope (D31) the position is one of the scene as it stands.
 
 ### ToAbsolute [#toabsolute]
 

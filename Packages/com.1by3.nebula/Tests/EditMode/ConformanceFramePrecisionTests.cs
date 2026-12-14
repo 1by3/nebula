@@ -102,7 +102,9 @@ namespace Nebula.Tests
                 e = NetworkPrefabs.Instantiate(_thingPrefab, local, Quaternion.identity, container.ContentRoot);
                 W1.Instance.SpawnServerDriven(e, container);
             });
-            if (container.InnerSpace != null && container.InnerSpace.Frame != null) e.transform.position = container.InnerSpace.Frame.LocalToSimulation(local);
+            // In the frame's own coordinates, in whichever of its clusters holds that place (docs/frame-clusters.md §4).
+            if (container.InnerSpace != null && container.InnerSpace.Frame != null)
+                container.InnerSpace.Frame.Attach(e.transform, new Double3(local.x, local.y, local.z), e.transform.localRotation);
             return e;
         }
 
@@ -242,7 +244,8 @@ namespace Nebula.Tests
                 {
                     ContainerId = chunk.ContainerId, WorkerId = W1.Id, Epoch = 1, State = LeaseState.Active,
                     HasBounds = true, ParentId = _planet.Carried.ContainerId,
-                    Center = Double3.From(chunk.transform.localPosition), BoundsSize = chunk.Size, Authority = ContainerAuthority.Leased,
+                    // Frame-local: a member's localPosition carries its cluster's origin (docs/frame-clusters.md D1, D12).
+                    Center = _planet.Carried.Frame.LocalOf(chunk.transform), BoundsSize = chunk.Size, Authority = ContainerAuthority.Leased,
                 };
                 var e = ContainerOwnershipEntry.Of(c, ContainerRef.RuntimeIndex, W1.Index);
                 ownership.Add(e);

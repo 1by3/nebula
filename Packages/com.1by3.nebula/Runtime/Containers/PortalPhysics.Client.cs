@@ -131,7 +131,7 @@ namespace Nebula
                 if (pawnNear) rig.NearScene = pawnScene; else rig.FarScene = pawnScene;
                 rig.NearSpace = pawnNear ? pawnSpace : PortalSpaces.SpaceOf(other);
                 rig.FarSpace = pawnNear ? PortalSpaces.SpaceOf(other) : pawnSpace;
-                var otherScene = PortalSpaces.SceneOf(other);
+                var otherScene = PortalSpaces.SceneOf(other, pawnNear ? rig.FarFace : rig.NearFace);
                 if (other != null && Usable(otherScene))
                 {
                     if (pawnNear) rig.FarScene = otherScene; else rig.NearScene = otherScene;

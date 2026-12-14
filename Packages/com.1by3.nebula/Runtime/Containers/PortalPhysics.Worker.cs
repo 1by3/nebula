@@ -118,8 +118,8 @@ namespace Nebula
             rig.HostsFar = far != null && far.OwnerWorkerId == _worker.WorkerId && HostableSide(far);
             rig.NearSpace = PortalSpaces.SpaceOf(near);
             rig.FarSpace = PortalSpaces.SpaceOf(far);
-            if (rig.HostsNear) rig.NearScene = PortalSpaces.SceneOf(near);
-            if (rig.HostsFar) rig.FarScene = PortalSpaces.SceneOf(far);
+            if (rig.HostsNear) rig.NearScene = PortalSpaces.SceneOf(near, rig.NearFace);
+            if (rig.HostsFar) rig.FarScene = PortalSpaces.SceneOf(far, rig.FarFace);
             rig.NearAperture = nearUsable && _nearApertures.TryGetValue(portal.PortalId, out var aperture) ? aperture : null;
             Bind(rig);
             if (rig.HostsFar) EnsureFarAperture(rig);

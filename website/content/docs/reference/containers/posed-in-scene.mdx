@@ -1,0 +1,16 @@
+---
+title: "PosedInScene"
+description: "Marks a top-level object that the game poses in the scene itself, through Nebula's own conversions (ContainerRegistry.ToFrame, ContainerRegistry.ToAbsolutePrecise, ClientScene.ScopeToScene and the others, which answer in the scene a clie..."
+---
+
+<div className="text-sm text-fd-muted-foreground">Class in namespace `Nebula` · [Packages/com.1by3.nebula/Runtime/Containers/PosedInScene.cs](https://github.com/1by3/nebula/blob/main/Packages/com.1by3.nebula/Runtime/Containers/PosedInScene.cs)</div>
+
+```csharp
+[DisallowMultipleComponent]
+[AddComponentMenu("Nebula/Posed In Scene")]
+public sealed class PosedInScene : MonoBehaviour
+```
+
+Marks a top-level object that the game poses in the scene itself, through Nebula's own conversions ([`ContainerRegistry.ToFrame`](/docs/reference/containers/container-registry#toframe), [`ContainerRegistry.ToAbsolutePrecise`](/docs/reference/containers/container-registry#toabsoluteprecise), [`ClientScene.ScopeToScene`](/docs/reference/containers/client-scene#scopetoscene) and the others, which answer in the scene a client lays out about its held frame), every frame or at the moment it plays: far ground placed each `LateUpdate`, pooled effects emitted at points read off entities' transforms, telegraphs drawn from entities' scene positions.
+
+It does nothing to the object. Nebula neither writes its transform nor warns that nothing poses it with the scope ([`ClientScene`](/docs/reference/containers/client-scene), `docs/frame-clusters.md` D31). This is unlike [`ScopeAnchored`](/docs/reference/containers/scope-anchored), which takes the transform as a pose in the scope's own space and writes it each frame, about the held frame: use that one for what is authored in the scope's space (a sun, a sky, a far planet placed in scope coordinates) and this one for what the game already places in the scene. [`ClientScene.MarkPosedInScene`](/docs/reference/containers/client-scene#markposedinscene) marks an object the same way without a component.

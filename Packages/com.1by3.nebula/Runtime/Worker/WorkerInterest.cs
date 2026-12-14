@@ -203,13 +203,20 @@ namespace Nebula
             frameKey = space != null ? RegionKeys.FrameKeyOf(space.Ref) : 0UL;
             if (space != null)
             {
-                var origin = space.Frame != null && space.Frame.Root != null ? space.Frame.Root.position : Vector3.zero;
-                x = (double)position.x - origin.x; y = (double)position.y - origin.y; z = (double)position.z - origin.z;
+                // Frame-local, in double: the frame's origin taken off (D19; on a worker it sits in the root's children, D1).
+                // Through the entity's own cluster when the frame has several (docs/frame-clusters.md §5).
+                Double3 local;
+                using (PhysicsFrames.Enter(e)) local = space.Frame != null && space.Frame.Cluster.Root != null ? space.Frame.SimulationToLocalQuiet(position) : Double3.From(position);
+                x = local.X; y = local.Y; z = local.Z;
                 return;
             }
             var frame = Nebula.World.ScopeFrames.Of(e.InstanceId);
             if (frame.IsPublic) { ToAbsolute(position, out x, out y, out z); return; }
-            ToAbsolute(frame.Cell, frame.CellSize, position, out x, out y, out z);
+            // Through the origin of the scope cluster the entity stands in when its scope has several (frame-clusters.md D26):
+            // the frame's cell answers for the current cluster, which Enter makes the entity's.
+            Vector3Int cell;
+            using (PhysicsFrames.Enter(e)) cell = frame.Cell;
+            ToAbsolute(cell, frame.CellSize, position, out x, out y, out z);
         }
 
         /// <summary>
@@ -1287,6 +1294,8 @@ namespace Nebula
             Quaternion rotation = t.rotation;
             Vector3 velocity = e.Motion.Velocity;
             var space = e.Space;
+            // Out of the simulation space of the entity's own cluster when its frame has several (docs/frame-clusters.md §5).
+            using var inCluster = PhysicsFrames.Enter(e);
             if (space != null)
             {
                 velocity = PhysicsFrames.ConvertVelocity(velocity, position, space, null);

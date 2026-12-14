@@ -72,6 +72,8 @@ Define container volumes and look up their current worker assignments.
 
 | Type | Summary |
 | --- | --- |
+| [ClientScene](/docs/reference/containers/client-scene) | Static class. How a rendering client lays out its scene (docs/frame-clusters.md D31, NEB-519). |
+| [ClusterScenes](/docs/reference/containers/cluster-scenes) | Enum. Where a physics frame's clusters simulate (PhysicsFrame.ClusterScenes, docs/frame-clusters.md D20). |
 | [Container](/docs/reference/containers/container) | Class. Defines a box-shaped authority area with its own local coordinate space. |
 | [ContainerAuthority](/docs/reference/containers/container-authority) | Enum. Who simulates what is inside a container (docs/container-tree.md D6). |
 | [ContainerFrameMode](/docs/reference/containers/container-frame-mode) | Enum. Where a container's box is (docs/container-tree.md D1). |
@@ -83,6 +85,7 @@ Define container volumes and look up their current worker assignments.
 | [Double3](/docs/reference/containers/double3) | Struct. A 64-bit-per-axis position. |
 | [DynamicContainer](/docs/reference/containers/dynamic-container) | Class. Obsolete, and does nothing. |
 | [EntityLocation](/docs/reference/containers/entity-location) | Struct. Where an entity durably is, independent of which worker holds it: an opaque scope key, a container id and a pose in that container's local space. |
+| [FrameCluster](/docs/reference/containers/frame-cluster) | Class. A group of things in a physics frame that are near each other, simulated in one Unity scene about one floating origin (docs/frame-clusters.md). |
 | [FrameCrossing](/docs/reference/containers/frame-crossing) | Enum. What a crossing policy says about one entity crossing a frame boundary (docs/container-tree.md D16). |
 | [FrameInterestMode](/docs/reference/containers/frame-interest-mode) | Enum. How the contents of a container with its own physics frame are bucketed for interest management (docs/container-tree.md D18). |
 | [HistoryRewind](/docs/reference/containers/history-rewind) | Struct. A scene put back as it was at a past server tick, for as long as it is held (docs/portals.md D33; the history is docs/state-history.md). |
@@ -111,7 +114,11 @@ Define container volumes and look up their current worker assignments.
 | [PortalQueryOptions](/docs/reference/containers/portal-query-options) | Class. Settings of a portal query (docs/portals.md D32, D33). |
 | [PortalRefusal](/docs/reference/containers/portal-refusal) | Enum. Why a portal did not let an entity through, or leave a companion behind (docs/portals.md D17). |
 | [Portals](/docs/reference/containers/portals) | Static class. Lookup for portals (docs/portals.md D1): the Portal components on this process, on a client what the network gateway has told it about the portals near it, and the link poses between scopes (Map, Turn). |
+| [PosedInScene](/docs/reference/containers/posed-in-scene) | Class. Marks a top-level object that the game poses in the scene itself, through Nebula's own conversions (ContainerRegistry.ToFrame, ContainerRegistry.ToAbsolutePrecise, ClientScene.ScopeToScene and the others, which answer in the scene a clie... |
 | [ReadinessHolds](/docs/reference/containers/readiness-holds) | Static class. The application's say in a portal link's readiness (docs/portals.md D10, condition 6): the worker that owns a container can hold it "not ready yet" while it does something the game needs done before anyone comes through, such as spawning... |
+| [ScopeAnchored](/docs/reference/containers/scope-anchored) | Class. Marks a top-level object that lives in its scope's own space rather than in any physics frame (a sun light, a sky dome, a star field, a far planet's impostor), so that a client posing its scene about a held frame (ClientScene, docs/frame... |
+| [ScopeCluster](/docs/reference/containers/scope-cluster) | Class. One group of a scope's root containers that a worker simulates about an origin of its own (docs/frame-clusters.md D21): the scope's root chunks, and whatever else stands directly in the scope's space, near each other. |
+| [ScopeClusters](/docs/reference/containers/scope-clusters) | Static class. A worker simulates the space of a scope in clusters (docs/frame-clusters.md D21 to D27, M5): its root containers (the scope's root chunks, and anything else standing directly in its space) are grouped by the same rule as a frame's member... |
 | [ScopePose](/docs/reference/containers/scope-pose) | Struct. Where a drawn scope stands against the anchor, the scope whose frame the local view's frame resolves to (docs/portals.md D40, Portals.Anchor): the composition, in double and about the faces, of the link poses along the portals from the a... |
 
 ## World partition
